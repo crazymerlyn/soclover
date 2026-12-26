@@ -7,12 +7,16 @@ echo "🍀 Setting up So Clover Online..."
 # Create virtual environment if it doesn't exist
 if [ ! -d "venv" ]; then
     echo "Creating virtual environment..."
-    python3 -m venv venv
+    if python3 -m venv venv 2>/dev/null; then
+        :
+    else
+        python3 -m venv --without-pip venv
+        curl -fsSL https://bootstrap.pypa.io/get-pip.py | ./venv/bin/python
+    fi
 fi
-source venv/bin/activate
 
 # Install dependencies
-pip install -r requirements.txt --quiet
+./venv/bin/pip install -r requirements.txt --quiet
 
 # Validate environment
 if [ -z "${DJANGO_SECRET_KEY:-}" ]; then
@@ -20,19 +24,19 @@ if [ -z "${DJANGO_SECRET_KEY:-}" ]; then
 fi
 
 # Database setup (migrations only - never run makemigrations in setup)
-python manage.py migrate --no-input
+./venv/bin/python manage.py migrate --no-input
 
 # Collect static files
-python manage.py collectstatic --no-input
+./venv/bin/python manage.py collectstatic --no-input
 
 # Verify setup
 echo "Running tests..."
-python manage.py test --verbosity=2
+./venv/bin/python manage.py test --verbosity=2
 
 echo ""
 echo "✅ Setup complete!"
 echo ""
 echo "▶  Start the server:"
-echo "   python manage.py runserver"
+echo "   ./venv/bin/python manage.py runserver"
 echo ""
 echo "   Then open: http://localhost:8000"

@@ -20,11 +20,22 @@ if DEBUG:
         stacklevel=2,
     )
 
-ALLOWED_HOSTS = os.environ.get('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',')
-# Vercel provides VERCEL_URL with the deployment-specific hostname
-_vercel_url = os.environ.get('VERCEL_URL')
-if _vercel_url and _vercel_url not in ALLOWED_HOSTS:
-    ALLOWED_HOSTS.append(_vercel_url)
+ALLOWED_HOSTS = [
+    h.strip()
+    for h in os.environ.get('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',')
+    if h.strip()
+]
+# Vercel provides VERCEL_URL / VERCEL_PROJECT_PRODUCTION_URL
+ON_VERCEL = bool(os.environ.get('VERCEL'))
+if ON_VERCEL:
+    for _host in (
+        os.environ.get('VERCEL_URL'),
+        os.environ.get('VERCEL_PROJECT_PRODUCTION_URL'),
+        '.vercel.app',
+        'soclover.crazymerlyn.com',
+    ):
+        if _host and _host not in ALLOWED_HOSTS:
+            ALLOWED_HOSTS.append(_host)
 
 INSTALLED_APPS = [
     'django.contrib.admin',
@@ -66,10 +77,13 @@ TEMPLATES = [
 ]
 
 import dj_database_url
-ON_VERCEL = os.environ.get('VERCEL', False)
 _DEFAULT_DB = f'sqlite:////tmp/db.sqlite3' if ON_VERCEL else f'sqlite:///{BASE_DIR / "db.sqlite3"}'
 DATABASES = {
-    'default': dj_database_url.config(default=_DEFAULT_DB)
+    'default': dj_database_url.config(
+        default=_DEFAULT_DB,
+        conn_max_age=0 if ON_VERCEL else 60,
+        conn_health_checks=True,
+    )
 }
 
 if DATABASES['default']['ENGINE'].endswith('sqlite3'):
@@ -85,6 +99,23 @@ CSRF_COOKIE_HTTPONLY = False  # Needed for AJAX CSRF
 SESSION_COOKIE_SAMESITE = 'Lax'
 CSRF_COOKIE_SAMESITE = 'Lax'
 X_FRAME_OPTIONS = 'DENY'
+
+if ON_VERCEL:
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+
+CSRF_TRUSTED_ORIGINS = [
+    o.strip()
+    for o in os.environ.get('DJANGO_CSRF_TRUSTED_ORIGINS', '').split(',')
+    if o.strip()
+]
+for _h in ALLOWED_HOSTS:
+    if _h in ('localhost', '127.0.0.1', '*'):
+        continue
+    _origin = f'https://*{_h}' if _h.startswith('.') else f'https://{_h}'
+    if _origin not in CSRF_TRUSTED_ORIGINS:
+        CSRF_TRUSTED_ORIGINS.append(_origin)
+if ON_VERCEL and 'https://soclover.crazymerlyn.com' not in CSRF_TRUSTED_ORIGINS:
+    CSRF_TRUSTED_ORIGINS.append('https://soclover.crazymerlyn.com')
 
 if not DEBUG:
     SECURE_SSL_REDIRECT = True

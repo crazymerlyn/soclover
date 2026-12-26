@@ -3,6 +3,10 @@ __pycache__/
 *.pyo
 db.sqlite3
 proj/
+venv/
+.venv/
+staticfiles/
+.vercel/
 .env
 *.egg-info/
 dist/

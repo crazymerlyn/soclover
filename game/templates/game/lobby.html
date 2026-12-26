@@ -1,139 +1,126 @@
 {% extends "game/base.html" %}
 
 {% block header_extra %}
-<span class="room-code">{{ room.code }}</span>
-{% endblock %}
-
-{% block extra_style %}
-.lobby-wrap { max-width:500px; margin:0 auto; }
-.lobby-wrap h2 { font-size:1.6rem; margin-bottom:8px; color: var(--green); }
-.share-box {
-  background:#fff;
-  border-radius:12px;
-  padding:20px 24px;
-  box-shadow: var(--shadow);
-  margin-bottom:24px;
-  display:flex;
-  align-items:center;
-  justify-content:space-between;
-  gap:12px;
-}
-.share-box .code-big {
-  font-size:2.5rem;
-  font-weight:800;
-  letter-spacing:8px;
-  color: var(--green);
-}
-.player-list {
-  background:#fff;
-  border-radius:12px;
-  box-shadow: var(--shadow);
-  overflow: hidden;
-  margin-bottom:24px;
-}
-.player-list h3 { padding:14px 20px; background: var(--green-pale); font-size:1rem; color: var(--green); border-bottom:1px solid #c8e6c9; }
-.player-item {
-  display:flex;
-  align-items:center;
-  padding:12px 20px;
-  border-bottom:1px solid #f0f0f0;
-  gap:10px;
-}
-.player-item:last-child { border-bottom:none; }
-.player-avatar {
-  width:36px; height:36px;
-  border-radius:50%;
-  background: var(--green-light);
-  color:#fff;
-  font-weight:700;
-  display:flex;
-  align-items:center;
-  justify-content:center;
-  font-size:1rem;
-  flex-shrink:0;
-}
-.player-name { font-weight:600; }
-.badge { font-size:.7rem; background: var(--gold); color:#fff; padding:2px 8px; border-radius:20px; margin-left:6px; }
-.badge.you { background: var(--green-light); }
-.waiting-dots::after { content:'...'; animation: dots 1.2s steps(4, end) infinite; }
-@keyframes dots { 0%{opacity:0} 50%{opacity:1} 100%{opacity:0} }
+<span class="room-code-pill">{{ room.code }}</span>
 {% endblock %}
 
 {% block content %}
 <div class="lobby-wrap">
-  <h2>Waiting for players…</h2>
-  <p style="color:#666;margin-bottom:20px;">Share the room code with your friends.</p>
+  <h2 style="color:var(--clover-dark);font-size:1.6rem;margin-bottom:6px;">
+    Lobby {% if room.round_number > 1 %}· Round {{ room.round_number }}{% endif %}
+  </h2>
+  <p style="color:var(--muted);margin-bottom:16px;">Share the room code or invite link with your friends.</p>
 
   <div class="share-box">
     <div>
-      <div style="font-size:.8rem;color:#888;margin-bottom:4px;">Room Code</div>
+      <div style="font-size:0.76rem;color:var(--muted);font-weight:700;text-transform:uppercase;">Room Code</div>
       <div class="code-big">{{ room.code }}</div>
     </div>
-    <button class="btn btn-outline" onclick="copyCode()">📋 Copy</button>
+    <div class="share-buttons">
+      <button type="button" id="copyCodeBtn" class="btn btn-outline btn-sm" onclick="copyText('{{ room.code }}', 'copyCodeBtn', '📋 Copy Code')">📋 Copy Code</button>
+      <button type="button" id="copyLinkBtn" class="btn btn-green btn-sm" onclick="copyInviteLink()">🔗 Copy Invite Link</button>
+    </div>
   </div>
 
-  <div class="player-list">
+  <div class="section-box">
+    <h3 style="margin-bottom:4px;">Difficulty — Decoy Cards</h3>
+    <p style="font-size:0.84rem;color:var(--muted);">Extra decoy cards mixed into the pool during guessing.</p>
+    <div id="decoyContainer" class="decoy-options"></div>
+  </div>
+
+  <div class="player-list-card">
     <h3>Players (<span id="playerCount">0</span>)</h3>
     <div id="playerItems"></div>
   </div>
 
-  {% if player.is_host %}
-  <button id="startBtn" class="btn btn-green" style="width:100%;padding:14px;font-size:1rem;" onclick="startGame()" disabled>
-    Start Game
+  <button id="startBtn" class="btn btn-green" style="width:100%;padding:14px;font-size:1.05rem;" onclick="startGame()">
+    🍀 Start Game
   </button>
-  <p style="text-align:center;color:#999;font-size:.85rem;margin-top:8px;">Need at least 1 player</p>
-  {% else %}
-  <div class="msg-waiting">Waiting for the host to start the game<span class="waiting-dots"></span></div>
-  {% endif %}
+  <p style="text-align:center;color:var(--muted);font-size:0.84rem;margin-top:8px;">
+    2–6 players recommended · Solo practice supported
+  </p>
 </div>
 {% endblock %}
 
 {% block scripts %}
 <script>
 const ROOM_CODE = "{{ room.code }}";
-const MY_ID     = {{ player.id }};
-const IS_HOST   = {{ player.is_host|yesno:"true,false" }};
+const MY_ID = {{ player.id }};
+let isHost = {{ player.is_host|yesno:"true,false" }};
+let currentDecoyCount = {{ room.decoy_count }};
+let lastSnapshotKey = '';
 
 function escapeHtml(str) {
   if (!str) return '';
-  return str.replace(/&/g, "&amp;")
-            .replace(/</g, "&lt;")
-            .replace(/>/g, "&gt;")
-            .replace(/"/g, "&quot;")
-            .replace(/'/g, "&#039;");
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
 }
 
-function escapeJs(str) {
-  if (!str) return '';
-  return str.replace(/\\/g, '\\\\')
-            .replace(/\0/g, '\\0')
-            .replace(/'/g, "\\'")
-            .replace(/"/g, '\\"')
-            .replace(/`/g, '\\`')
-            .replace(/\n/g, '\\n')
-            .replace(/\r/g, '\\r')
-            .replace(/\u2028/g, '\\u2028')
-            .replace(/\u2029/g, '\\u2029')
-            .replace(/\$/g, '\\$');
-}
-
-async function copyCode() {
-  const btn = document.querySelector('.share-box .btn');
+async function copyText(text, btnId, resetLabel) {
+  const btn = document.getElementById(btnId);
   try {
-    await navigator.clipboard.writeText(ROOM_CODE);
-    btn.textContent = '✅ Copied!';
+    await navigator.clipboard.writeText(text);
   } catch {
-    // Fallback: select and copy manually
     const ta = document.createElement('textarea');
-    ta.value = ROOM_CODE;
-    ta.style.position = 'fixed'; ta.style.left = '-9999px';
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
     document.body.appendChild(ta);
     ta.select();
     document.execCommand('copy');
     document.body.removeChild(ta);
-    btn.textContent = '✅ Copied!';
   }
-  setTimeout(()=>btn.textContent='📋 Copy', 2000);
+  if (btn) {
+    btn.textContent = '✅ Copied!';
+    setTimeout(() => { btn.textContent = resetLabel; }, 2000);
+  }
+}
+
+function copyInviteLink() {
+  const url = `${window.location.origin}/?code=${ROOM_CODE}`;
+  copyText(url, 'copyLinkBtn', '🔗 Copy Invite Link');
+}
+
+function renderDecoySettings() {
+  const options = [
+    { val: 0, title: '0 Decoys', sub: 'Easy (4 cards)' },
+    { val: 1, title: '1 Decoy', sub: 'Official Standard' },
+    { val: 2, title: '2 Decoys', sub: 'Expert (6 cards)' },
+  ];
+  document.getElementById('decoyContainer').innerHTML = options.map(opt => {
+    const active = opt.val === currentDecoyCount;
+    if (isHost) {
+      return `<button type="button" class="decoy-btn ${active ? 'active' : ''}" onclick="setDecoyCount(${opt.val})">
+        ${opt.title}<small>${opt.sub}</small>
+      </button>`;
+    }
+    return `<div class="decoy-btn ${active ? 'active' : ''}" style="cursor:default;opacity:${active ? '1' : '0.55'};">
+      ${opt.title}<small>${opt.sub}</small>
+    </div>`;
+  }).join('');
+}
+
+async function setDecoyCount(val) {
+  try {
+    const r = await fetch(`/api/${ROOM_CODE}/settings/`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRFToken': CSRF_TOKEN },
+      body: JSON.stringify({ decoy_count: val }),
+    });
+    const d = await r.json();
+    if (d.success) {
+      currentDecoyCount = d.decoy_count;
+      renderDecoySettings();
+    } else {
+      alert(d.error || 'Could not update settings.');
+    }
+  } catch {
+    alert('Error updating settings.');
+  }
 }
 
 async function startGame() {
@@ -142,93 +129,95 @@ async function startGame() {
   btn.textContent = 'Starting…';
   try {
     const r = await fetch(`/api/${ROOM_CODE}/start/`, {
-      method:'POST',
-      headers:{'X-CSRFToken': CSRF_TOKEN}
+      method: 'POST',
+      headers: { 'X-CSRFToken': CSRF_TOKEN },
     });
-    const ct = r.headers.get('content-type') || '';
-    if (!ct.includes('json')) throw new Error('Unexpected response');
     const d = await r.json();
     if (d.success) {
       window.location.href = `/room/${ROOM_CODE}/game/`;
       return;
     }
-    alert(d.error || 'Could not start game');
+    alert(d.error || 'Could not start game.');
   } catch {
     alert('Could not start game. Please try again.');
   }
   btn.disabled = false;
-  btn.textContent = 'Start Game';
+  btn.textContent = '🍀 Start Game';
 }
 
 function renderPlayers(players) {
   document.getElementById('playerCount').textContent = players.length;
   document.getElementById('playerItems').innerHTML = players.map(p => {
-    const escapedName = escapeHtml(p.name || 'Unknown');
-    const jsEscapedName = escapeJs(p.name || 'Unknown');
-    const avatarLetter = escapeHtml((p.name || '?')[0].toUpperCase());
+    const name = p.name || 'Unknown';
+    const avatarLetter = escapeHtml(name[0].toUpperCase());
     const isMe = p.id === MY_ID;
-    const canKick = IS_HOST && !isMe;
+    const canKick = isHost && !isMe;
     return `
       <div class="player-item">
         <div class="player-avatar">${avatarLetter}</div>
-        <span class="player-name">${escapedName}</span>
+        <span style="font-weight:700;">${escapeHtml(name)}</span>
         ${p.is_host ? '<span class="badge">HOST</span>' : ''}
-        ${p.id === MY_ID ? '<span class="badge you">YOU</span>' : ''}
-        ${canKick ? `<button onclick="kickPlayer(${p.id}, '${jsEscapedName}')" style="margin-left:auto; background:none; border:none; color:var(--red); font-weight:bold; cursor:pointer; font-size:1.1rem; padding: 2px 6px;">✕</button>` : ''}
+        ${isMe ? '<span class="badge you">YOU</span>' : ''}
+        ${canKick ? `<button type="button" class="kick-btn" data-kick-id="${p.id}" data-kick-name="${escapeHtml(name)}">✕</button>` : ''}
       </div>
     `;
   }).join('');
 
-  if (IS_HOST) {
-    const btn = document.getElementById('startBtn');
-    btn.disabled = players.length < 1;
-  }
+  document.querySelectorAll('[data-kick-id]').forEach(btn => {
+    btn.addEventListener('click', () => kickPlayer(Number(btn.dataset.kickId), btn.dataset.kickName));
+  });
+  document.getElementById('startBtn').disabled = players.length < 1;
 }
 
 async function kickPlayer(id, name) {
-  if (!confirm(`Are you sure you want to kick ${name}?`)) return;
+  if (!confirm(`Kick ${name} from the room?`)) return;
   try {
     const r = await fetch(`/api/${ROOM_CODE}/kick/${id}/`, {
       method: 'POST',
-      headers: { 'X-CSRFToken': CSRF_TOKEN }
+      headers: { 'X-CSRFToken': CSRF_TOKEN },
     });
     const d = await r.json();
     if (d.success) poll();
-    else alert(d.error || 'Could not kick player');
+    else alert(d.error || 'Could not kick player.');
   } catch {
-    alert('Error kicking player');
+    alert('Error kicking player.');
   }
 }
-
-let lastPlayersHash = '';
 
 async function poll() {
   try {
     const r = await fetch(`/api/${ROOM_CODE}/state/`);
-    const ct = r.headers.get('content-type') || '';
-    if (!ct.includes('json')) {
-      // Non-JSON response (likely 403) means player was kicked or removed
+    if (r.status === 403 || r.status === 404) {
       window.location.href = '/';
       return;
     }
+    const ct = r.headers.get('content-type') || '';
+    if (!ct.includes('json')) return;
     const d = await r.json();
-    if (d.status !== 'lobby') {
+    if (d.phase && d.phase !== 'lobby') {
       window.location.href = `/room/${ROOM_CODE}/game/`;
       return;
     }
-    if (d.players) {
-      // Create a simple hash of the player list to detect changes
-      const hash = JSON.stringify(d.players.map(p => [p.id, p.name, p.is_host]));
-      if (hash !== lastPlayersHash) {
-        lastPlayersHash = hash;
-        renderPlayers(d.players);
-      }
+    isHost = Boolean(d.is_host);
+    if (typeof d.decoy_count === 'number') {
+      currentDecoyCount = d.decoy_count;
+    }
+    const key = JSON.stringify({
+      isHost,
+      decoy: currentDecoyCount,
+      players: (d.players || []).map(p => [p.id, p.name, p.is_host]),
+    });
+    if (key !== lastSnapshotKey) {
+      lastSnapshotKey = key;
+      renderDecoySettings();
+      renderPlayers(d.players || []);
     }
   } catch {
-    // transient error — next poll will retry
+    // Retry on next poll
   }
 }
 
+renderDecoySettings();
 poll();
 setInterval(poll, 2000);
 </script>

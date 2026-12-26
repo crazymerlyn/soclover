@@ -1,15 +1,16 @@
 import secrets
-import string
 from django.db import models, IntegrityError
 from django.utils import timezone
 
 
 MAX_PLAYERS = 8
 ROOM_CODE_LENGTH = 6
-HOST_TIMEOUT_SECONDS = 15
-RED_HERRING_COUNT = 2
+HOST_TIMEOUT_SECONDS = 20
+DEFAULT_DECOY_COUNT = 1
+ALLOWED_DECOY_COUNTS = (0, 1, 2)
 
 _SAFE_CHARS = "ABCDEFGHJKLMNPRTUVWXYZ"  # no I, O, Q, S (avoid ambiguity)
+
 
 def generate_room_code():
     return ''.join(secrets.choice(_SAFE_CHARS) for _ in range(ROOM_CODE_LENGTH))
@@ -32,7 +33,7 @@ class Room(models.Model):
     STATUS_GUESSING = 'guessing'
     STATUS_SCORING  = 'scoring'
     STATUS_FINISHED = 'finished'
-    
+
     STATUS_CHOICES = [
         (STATUS_LOBBY, 'Lobby'),
         (STATUS_WRITING, 'Writing'),
@@ -43,16 +44,17 @@ class Room(models.Model):
 
     code = models.CharField(max_length=6, unique=True, default=generate_room_code)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_LOBBY)
-    # Index into players.order_by('order') — whose clover is currently being guessed
+    # Index into players with a Clover ordered by 'order'
     current_clover_index = models.IntegerField(default=0)
+    decoy_count = models.IntegerField(default=DEFAULT_DECOY_COUNT)
+    round_number = models.IntegerField(default=1)
     created_at = models.DateTimeField(auto_now_add=True)
 
     def clean(self):
         from django.core.exceptions import ValidationError
-        ordered_players = list(self.players.order_by('order'))
-        if self.current_clover_index < 0 or self.current_clover_index >= len(ordered_players):
-            if ordered_players:  # Only validate if there are players
-                raise ValidationError('current_clover_index is out of range')
+        clover_count = self.players.filter(clover__isnull=False).count()
+        if clover_count and (self.current_clover_index < 0 or self.current_clover_index >= clover_count):
+            raise ValidationError('current_clover_index is out of range')
 
     def __str__(self):
         return f"Room {self.code} ({self.status})"
@@ -78,66 +80,62 @@ class Player(models.Model):
 
 class Clover(models.Model):
     """
-    One player's clover board for the whole game.
+    One player's clover board for a round.
 
     data layout (JSONField):
     {
       "arrangement": {
-        "nw": {"words": ["OCEAN","REEF","WAVE","SHELL"], "flipped": false, "card_idx": 0},
-        "ne": {"words": ["CASTLE","MOAT","DUNGEON","TOWER"], "flipped": true,  "card_idx": 1},
-        "sw": {"words": ["LIGHTNING","THUNDER","STORM","CLOUD"], "flipped": false, "card_idx": 2},
-        "se": {"words": ["CRYSTAL","JEWEL","DIAMOND","RING"], "flipped": false, "card_idx": 3}
+        "nw": {"words": ["PIRATE","PIANO","CACTUS","LASER"], "rotation": 0, "card_idx": 0},
+        "ne": {"words": ["PENGUIN","SUBWAY","VELVET","VOLCANO"], "rotation": 1, "card_idx": 1},
+        "sw": {"words": [...], "rotation": 2, "card_idx": 2},
+        "se": {"words": [...], "rotation": 3, "card_idx": 3}
       },
-      "clues": {"n": "weather", "e": "precious", "s": "water", "w": "fortress"},
-      "cards": [           <-- filled after clues submitted, includes 2 red herrings
-        {"idx": 0, "words": ["OCEAN","REEF","WAVE","SHELL"]},
-        ...6 total, shuffled
+      "clues": {"n": "music", "e": "cold", "s": "desert", "w": "ocean"},
+      "cards": [           <-- filled after clues submitted, includes room.decoy_count decoys
+        {"idx": 0, "words": ["PIRATE","PIANO","CACTUS","LASER"]},
+        ...
       ]
     }
 
-    Board layout (2×2 grid of square cards, each with 4 words):
-      words[0]=top, words[1]=right, words[2]=bottom, words[3]=left
+    Card rotation (0=0°, 1=90° CW, 2=180°, 3=270° CW):
+      words[0]=top, words[1]=right, words[2]=bottom, words[3]=left (at rotation=0).
+      word_facing(card, direction): words[(DIR_INDEX[direction] - rotation) % 4]
 
-      [ N clue  ]
-      [NW card]      [NE card]
-        [ W clue ] [ center ] [ E clue ]
-      [SW card]      [SE card]
-      [ S clue  ]
+    Board layout (2×2 grid of square cards):
+      N = NW.word_facing_N + NE.word_facing_N
+      E = NE.word_facing_E + SE.word_facing_E
+      S = SW.word_facing_S + SE.word_facing_S
+      W = NW.word_facing_W + SW.word_facing_W
 
-    Edge word derivation (flipped rotates card 180°: top<->bottom, left<->right):
-      N = NW.word_facing_N   + NE.word_facing_N
-      E = NE.word_facing_E   + SE.word_facing_E
-      S = SW.word_facing_S   + SE.word_facing_S
-      W = NW.word_facing_W   + SW.word_facing_W
-
-    word_facing(card, direction):
-      normal:  words[{n:0,e:1,s:2,w:3}[direction]]
-      flipped: words[{n:0,e:1,s:2,w:3}[direction] + 2) % 4]
+    Co-op guessing fields:
+      - attempt: 1 or 2
+      - score: 0..6 (6 on 1st-try solve, 0..4 on 2nd try)
+      - resolved: True once scored
+      - board_version: incremented on every draft_board / attempt update
+      - draft_board: {"nw": {"idx": int, "rotation": 0..3, "locked": bool, "by": str} | None, ...}
+      - attempt_history: [{"attempt": 1, "submitted_by": str, "board": {...},
+                           "correct_positions": [...], "wrong_positions": [...]}]
     """
     player = models.OneToOneField(Player, on_delete=models.CASCADE, related_name='clover')
     data = models.JSONField(default=dict)
     clues_submitted = models.BooleanField(default=False)
+    attempt = models.IntegerField(default=1)
+    score = models.IntegerField(default=0)
+    resolved = models.BooleanField(default=False)
+    board_version = models.IntegerField(default=0)
+    draft_board = models.JSONField(default=dict)
+    attempt_history = models.JSONField(default=list)
 
     def __str__(self):
         return f"Clover({self.player.name})"
 
 
 class Guess(models.Model):
-    """
-    One player's card-placement guess for a given clover.
-
-    data layout:
-    {
-      "nw": {"idx": 0},
-      "ne": {"idx": 5},
-      "sw": {"idx": 16},
-      "se": {"idx": 14}
-    }
-    """
+    """Legacy per-player guess model kept intact for non-destructive migrations."""
     guesser = models.ForeignKey(Player, on_delete=models.CASCADE, related_name='guesses_made')
-    clover  = models.ForeignKey(Clover, on_delete=models.CASCADE, related_name='guesses')
-    data    = models.JSONField(default=dict)
-    score   = models.IntegerField(default=0)
+    clover = models.ForeignKey(Clover, on_delete=models.CASCADE, related_name='guesses')
+    data = models.JSONField(default=dict)
+    score = models.IntegerField(default=0)
     submitted = models.BooleanField(default=False)
 
     class Meta:

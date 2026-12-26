@@ -1,58 +1,26 @@
 {% extends "game/base.html" %}
 
-{% block extra_style %}
-.home-wrap {
-  max-width: 480px;
-  margin: 60px auto 0;
-  text-align: center;
-}
-.home-wrap h2 { font-size:2rem; margin-bottom:8px; color: var(--green); }
-.home-wrap p  { color:#555; margin-bottom:40px; line-height:1.6; }
-.card-panel {
-  background: #fff;
-  border-radius: 16px;
-  box-shadow: var(--shadow);
-  padding: 32px 28px;
-}
-.name-input {
-  width: 100%;
-  padding: 12px 16px;
-  border: 2px solid #ccc;
-  border-radius: 8px;
-  font-size: 1rem;
-  margin-bottom: 24px;
-  transition: border-color .2s;
-}
-.name-input:focus { outline: none; border-color: var(--green-light); }
-.divider { display:flex; align-items:center; gap:12px; margin:20px 0; color:#aaa; }
-.divider::before,.divider::after { content:''; flex:1; height:1px; background:#ddd; }
-.code-row { display:flex; gap:8px; }
-.code-input {
-  flex: 1;
-  padding: 12px 16px;
-  border: 2px solid #ccc;
-  border-radius: 8px;
-  font-size: 1rem;
-  text-transform: uppercase;
-  letter-spacing: 2px;
-}
-.code-input:focus { outline: none; border-color: var(--green-light); }
-{% endblock %}
-
 {% block content %}
 <div class="home-wrap">
-  <h2>🍀 So Clover</h2>
-  <p>Write clever one-word clues to link pairs of words.<br>Help your friends reconstruct your clover!</p>
+  <h2>🍀 So Clover Online</h2>
+  <p class="home-subtitle">
+    Write clever one-word clues linking pairs of words, then work together to reconstruct every clover!
+  </p>
+
+  <div class="home-pills">
+    <span class="home-pill">Cooperative</span>
+    <span class="home-pill">2–{{ max_players }} Players (or Solo)</span>
+    <span class="home-pill">Official 2-Attempt Rules</span>
+  </div>
 
   {% if error %}
   <div class="msg-error">{{ error }}</div>
   {% endif %}
 
   <div class="card-panel">
-    <label style="font-weight:600;display:block;text-align:left;margin-bottom:8px;">Your name</label>
+    <label for="nameField" style="font-weight:700;display:block;text-align:left;margin-bottom:8px;">Your Name</label>
     <input id="nameField" class="name-input" type="text" placeholder="Enter your name…" maxlength="50"
-           value="{{ request.POST.name|default:'' }}"
-           oninput="syncName()">
+           value="{{ request.POST.name|default:'' }}" oninput="syncName()">
 
     <form method="post" id="createForm">
       {% csrf_token %}
@@ -63,37 +31,30 @@
       </button>
     </form>
 
-    <div class="divider">or join existing</div>
+    <div class="divider">or join existing room</div>
 
     <form method="post" id="joinForm">
       {% csrf_token %}
       <input type="hidden" name="action" value="join">
       <input type="hidden" name="name" id="joinNameCopy">
       <div class="code-row">
-        <input class="code-input" type="text" name="code" placeholder="ROOM CODE"
-               maxlength="6" value="{{ request.POST.code|default:code_preset|default:'' }}">
-        <button type="submit" class="btn btn-outline">
-          Join →
-        </button>
+        <input id="codeInput" class="code-input" type="text" name="code" placeholder="ROOM CODE"
+               maxlength="6" value="{{ request.POST.code|default:code_preset|default:'' }}"
+               oninput="this.value = this.value.toUpperCase()">
+        <button type="submit" class="btn btn-outline">Join →</button>
       </div>
     </form>
-
-    <script>
-    function syncName() {
-      document.getElementById('nameCopy').value = document.getElementById('nameField').value;
-    }
-    document.getElementById('createForm').addEventListener('submit', function() {
-      document.getElementById('nameCopy').value = document.getElementById('nameField').value;
-    });
-    document.getElementById('joinForm').addEventListener('submit', function() {
-      document.getElementById('joinNameCopy').value = document.getElementById('nameField').value;
-    });
-    syncName();
-    </script>
   </div>
-
-  <p style="margin-top:24px;font-size:.85rem;color:#aaa;">
-    2–{{ max_players }} players · No account needed · Works on mobile
-  </p>
 </div>
+
+<script>
+function syncName() {
+  const val = document.getElementById('nameField').value;
+  document.getElementById('nameCopy').value = val;
+  document.getElementById('joinNameCopy').value = val;
+}
+document.getElementById('createForm').addEventListener('submit', syncName);
+document.getElementById('joinForm').addEventListener('submit', syncName);
+syncName();
+</script>
 {% endblock %}
