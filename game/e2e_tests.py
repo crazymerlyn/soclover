@@ -175,6 +175,140 @@ class SoCloverE2ETests(StaticLiveServerTestCase):
             alice_ctx.close()
             bob_ctx.close()
 
+    def test_competitive_mode_two_players_browser(self):
+        alice_ctx = self.browser.new_context(viewport={"width": 1280, "height": 900})
+        bob_ctx = self.browser.new_context(viewport={"width": 1280, "height": 900})
+        try:
+            alice = alice_ctx.new_page()
+            bob = bob_ctx.new_page()
+
+            alice.goto(self.live_server_url)
+            alice.fill("#nameField", "Alice")
+            alice.click("#createForm button[type=submit]")
+            alice.wait_for_url("**/room/*/lobby/")
+            room_code = alice.url.split("/room/")[1].split("/lobby/")[0]
+
+            alice.click('[data-setting-field="game_mode"][data-setting-val="competitive"]')
+
+            bob.goto(f"{self.live_server_url}/?code={room_code}")
+            bob.fill("#nameField", "Bob")
+            bob.click("#joinForm button[type=submit]")
+            bob.wait_for_url(f"**/room/{room_code}/lobby/")
+
+            alice.click("#startBtn")
+            alice.wait_for_url(f"**/room/{room_code}/game/")
+            bob.wait_for_url(f"**/room/{room_code}/game/", timeout=10000)
+
+            for page, clues in (
+                (alice, ("alpha", "beta", "gamma", "delta")),
+                (bob, ("ocean", "forest", "planet", "music")),
+            ):
+                page.fill("#clue_n", clues[0])
+                page.fill("#clue_e", clues[1])
+                page.fill("#clue_s", clues[2])
+                page.fill("#clue_w", clues[3])
+                page.click("#submitCluesBtn")
+
+            room = Room.objects.get(code=room_code)
+            alice_p = Player.objects.get(room=room, name="Alice")
+            truth_a = alice_p.clover.data["arrangement"]
+
+            bob.wait_for_selector("#cardPool", timeout=10000)
+            for pos in ("nw", "ne", "sw", "se"):
+                idx = truth_a[pos]["card_idx"]
+                bob.click(f'[data-pool-idx="{idx}"]')
+                bob.click(f'[data-drop-slot="{pos}"]')
+                for _ in range(truth_a[pos]["rotation"]):
+                    bob.click(f'[data-rot="{pos}"][data-delta="1"]')
+            bob.click("#submitGuessBtn")
+
+            alice.wait_for_selector("#nextCloverBtn", timeout=10000)
+            alice.click("#nextCloverBtn")
+
+            bob_p = Player.objects.get(room=room, name="Bob")
+            truth_b = bob_p.clover.data["arrangement"]
+            alice.wait_for_selector("#cardPool", timeout=10000)
+            for pos in ("nw", "ne", "sw", "se"):
+                idx = truth_b[pos]["card_idx"]
+                alice.click(f'[data-pool-idx="{idx}"]')
+                alice.click(f'[data-drop-slot="{pos}"]')
+                for _ in range(truth_b[pos]["rotation"]):
+                    alice.click(f'[data-rot="{pos}"][data-delta="1"]')
+            alice.click("#submitGuessBtn")
+
+            alice.wait_for_selector("#nextCloverBtn", timeout=10000)
+            alice.click("#nextCloverBtn")
+            alice.wait_for_selector("text=Final Leaderboard", timeout=10000)
+        finally:
+            alice_ctx.close()
+            bob_ctx.close()
+
+    def test_visitor_join_and_rejoin_link_recovery(self):
+        alice_ctx = self.browser.new_context(viewport={"width": 1280, "height": 900})
+        bob_ctx = self.browser.new_context(viewport={"width": 1280, "height": 900})
+        fresh_ctx = self.browser.new_context(viewport={"width": 1280, "height": 900})
+        try:
+            alice = alice_ctx.new_page()
+            alice.goto(self.live_server_url)
+            alice.fill("#nameField", "Alice")
+            alice.click("#createForm button[type=submit]")
+            alice.wait_for_url("**/room/*/lobby/")
+            room_code = alice.url.split("/room/")[1].split("/lobby/")[0]
+            alice.click("#startBtn")
+            alice.wait_for_url(f"**/room/{room_code}/game/")
+
+            # Late joiner enters as visitor
+            bob = bob_ctx.new_page()
+            bob.goto(f"{self.live_server_url}/?code={room_code}")
+            bob.fill("#nameField", "LateBob")
+            bob.click("#joinForm button[type=submit]")
+            bob.wait_for_url(f"**/room/{room_code}/game/")
+            bob.wait_for_selector("text=Joined as Visitor", timeout=10000)
+
+            room = Room.objects.get(code=room_code)
+            late_bob = Player.objects.get(room=room, name="LateBob")
+            fresh_page = fresh_ctx.new_page()
+            fresh_page.goto(
+                f"{self.live_server_url}/room/{room_code}/rejoin/{late_bob.rejoin_token}/"
+            )
+            fresh_page.wait_for_url(f"**/room/{room_code}/game/", timeout=10000)
+            fresh_page.wait_for_selector("text=Joined as Visitor", timeout=10000)
+        finally:
+            alice_ctx.close()
+            bob_ctx.close()
+            fresh_ctx.close()
+
+    def test_daily_challenge_dark_mode_spotlight_pool_rotate_and_undo(self):
+        ctx = self.browser.new_context(viewport={"width": 1280, "height": 900})
+        try:
+            page = ctx.new_page()
+            page.goto(f"{self.live_server_url}/daily/")
+            page.wait_for_selector("#cardPool .pool-card", timeout=10000)
+
+            # Toggle dark mode
+            page.click("#themeToggleBtn")
+            self.assertEqual(
+                page.evaluate("document.documentElement.dataset.theme"), "dark"
+            )
+
+            # Spotlight North clue
+            page.click('[data-focus-leaf="n"]')
+            self.assertEqual(
+                page.get_attribute("#cloverBoard", "data-focus-edge"), "n"
+            )
+
+            # Pre-rotate first card in pool, place at NW, then Undo
+            first_card = page.locator("#cardPool .pool-card").first
+            idx = first_card.get_attribute("data-pool-idx")
+            page.click(f'[data-pool-rot="{idx}"]')
+            page.click(f'[data-pool-idx="{idx}"]')
+            page.click('[data-drop-slot="nw"]')
+            page.wait_for_selector('[data-card-slot="nw"]')
+            page.click("#undoBtn")
+            page.wait_for_selector('[data-drop-slot="nw"]')
+        finally:
+            ctx.close()
+
     def test_mobile_viewport_layout_no_horizontal_overflow(self):
         ctx = self.browser.new_context(
             viewport={"width": 390, "height": 844},

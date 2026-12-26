@@ -17,6 +17,8 @@ GAME_MODE_CHOICES = [
 ]
 ALLOWED_MODES = (MODE_COOP, MODE_COMPETITIVE)
 ALLOWED_TIMERS = (0, 120, 180, 300)
+ALLOWED_WORD_PACKS = ('classic', 'pop_culture', 'food_travel', 'family', 'custom')
+ALLOWED_AI_CLOVERS = (0, 1, 2)
 
 _SAFE_CHARS = "ABCDEFGHJKLMNPRTUVWXYZ"  # no I, O, Q, S (avoid ambiguity)
 
@@ -68,6 +70,11 @@ class Room(models.Model):
     writing_timer_seconds = models.IntegerField(default=0)
     writing_started_at = models.DateTimeField(null=True, blank=True)
     used_card_indices = models.JSONField(default=list)
+    word_pack = models.CharField(max_length=24, default='classic')
+    custom_words = models.JSONField(default=list)
+    ai_clover_count = models.IntegerField(default=0)
+    used_bot_puzzles = models.JSONField(default=list)
+    session_history = models.JSONField(default=list)
     created_at = models.DateTimeField(auto_now_add=True)
 
     def clean(self):
@@ -87,6 +94,7 @@ class Player(models.Model):
     rejoin_token = models.CharField(max_length=32, blank=True, default='')
     is_host = models.BooleanField(default=False)
     is_visitor = models.BooleanField(default=False)
+    is_bot = models.BooleanField(default=False)
     score = models.IntegerField(default=0)
     order = models.IntegerField(default=0)
     joined_at = models.DateTimeField(auto_now_add=True)
@@ -119,6 +127,7 @@ class Clover(models.Model):
     draft_board = models.JSONField(default=dict)
     attempt_history = models.JSONField(default=list)
     activity_log = models.JSONField(default=list)
+    ready_voters = models.JSONField(default=list)
 
     def __str__(self):
         return f"Clover({self.player.name})"

@@ -31,7 +31,7 @@
     <aside class="sidebar">
       <div class="sidebar-section" id="teamScoreCard">
         <h4 id="scoreCardTitle">Team Score</h4>
-        <div style="font-size:1.6rem;font-weight:900;color:var(--clover);" id="teamScoreVal">0 / 0</div>
+        <div style="font-size:1.6rem;font-weight:900;color:var(--clover-dark);" id="teamScoreVal">0 / 0</div>
         <div style="font-size:0.78rem;color:var(--muted);" id="roundMeta">Round {{ room.round_number }}</div>
       </div>
       <div id="sidebarExtra"></div>
@@ -42,6 +42,9 @@
           <button type="button" id="copyMyRejoinBtn" class="btn btn-ghost btn-sm" style="min-height:26px;padding:2px 8px;font-size:0.72rem;" title="Copy your personal rejoin link">🔑 Rejoin Link</button>
         </div>
         <div id="playerList"></div>
+        <div style="margin-top:10px;text-align:right;">
+          <button type="button" id="leaveRoomBtn" class="btn btn-ghost btn-sm" style="width:100%;">🚪 Leave Room</button>
+        </div>
       </div>
     </aside>
   </div>

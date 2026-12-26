@@ -2,10 +2,12 @@ import datetime
 import os
 from unittest.mock import patch
 
-from django.test import Client, TestCase
+from django.core.cache import cache
+from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
+from game.daily_puzzles import DAILY_PUZZLES, get_daily_puzzle
 from game.game_logic import (
     clue_conflicts_with_cards,
     compute_team_rank,
@@ -16,7 +18,7 @@ from game.game_logic import (
     word_at,
 )
 from game.models import Clover, Player, Room
-from game.words import WORD_CARDS
+from game.words import WORD_CARDS, WORD_PACKS, build_custom_deck
 
 
 class WordBankTests(TestCase):
@@ -607,3 +609,221 @@ class SoCloverGameplayTests(TestCase):
         solo_c.post(reverse("next_clover", args=[room.code]))
         room.refresh_from_db()
         self.assertEqual(room.status, Room.STATUS_FINISHED)
+
+    def test_word_packs_custom_deck_and_daily_puzzles_integrity(self):
+        for name, deck in WORD_PACKS.items():
+            seen = {w for c in deck for w in c}
+            self.assertEqual(len(seen), len(deck) * 4, f"Duplicates in {name}")
+
+        self.assertEqual(len(build_custom_deck("a b c")), 0)
+        custom = build_custom_deck("one, two; three\nfour five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen")
+        self.assertEqual(len(custom), 4)
+
+        self.assertEqual(len(DAILY_PUZZLES), 45)
+        for p in DAILY_PUZZLES:
+            words = [w for pos in ("nw", "ne", "sw", "se") for w in p["cards"][pos]["words"]] + p["decoy"]
+            self.assertEqual(len(set(words)), 20)
+            for edge, clue in p["clues"].items():
+                self.assertIsNone(clue_conflicts_with_cards(clue, p["cards"]))
+
+    def test_lobby_qr_word_pack_and_ai_bot_clover_round(self):
+        room, (host_c,) = self._create_room_with_players(("SoloHost",))
+        lobby_html = host_c.get(reverse("lobby", args=[room.code])).content.decode("utf-8")
+        self.assertIn("<svg", lobby_html)
+
+        # Reject custom pack with < 16 words
+        bad = host_c.post(
+            reverse("update_settings", args=[room.code]),
+            content_type="application/json",
+            data={"word_pack": "custom", "custom_words": ["ONE", "TWO"]},
+        )
+        self.assertEqual(bad.status_code, 400)
+
+        # Set Pop Culture pack + 1 AI CloverBot
+        ok = host_c.post(
+            reverse("update_settings", args=[room.code]),
+            content_type="application/json",
+            data={"word_pack": "pop_culture", "ai_clover_count": 1},
+        )
+        self.assertEqual(ok.status_code, 200)
+
+        host_c.post(reverse("start_game", args=[room.code]))
+        bot = Player.objects.filter(room=room, is_bot=True).first()
+        self.assertIsNotNone(bot)
+        self.assertTrue(bot.clover.clues_submitted)
+        self.assertFalse(bot.is_host)
+
+        # Host submits clues -> moves to guessing (index 0: SoloHost, index 1: CloverBot)
+        host_c.post(
+            reverse("submit_clues", args=[room.code]),
+            content_type="application/json",
+            data={"n": "clue1", "e": "clue2", "s": "clue3", "w": "clue4"},
+        )
+        host = Player.objects.get(room=room, name="SoloHost")
+        t0 = host.clover.data["arrangement"]
+        host_c.post(
+            reverse("submit_guess", args=[room.code]),
+            content_type="application/json",
+            data={
+                "clover_index": 0,
+                "arrangement": {p: {"idx": t0[p]["card_idx"], "rotation": t0[p]["rotation"]} for p in ("nw", "ne", "sw", "se")},
+            },
+        )
+        host_c.post(reverse("next_clover", args=[room.code]))
+
+        # Bot turn: SoloHost is NOT spectator on bot's clover
+        bot_state = host_c.get(reverse("get_state", args=[room.code])).json()
+        self.assertTrue(bot_state["guessing"]["owner_is_bot"])
+        self.assertFalse(bot_state["guessing"]["is_spectator"])
+
+        t1 = bot.clover.data["arrangement"]
+        host_c.post(
+            reverse("submit_guess", args=[room.code]),
+            content_type="application/json",
+            data={
+                "clover_index": 1,
+                "arrangement": {p: {"idx": t1[p]["card_idx"], "rotation": t1[p]["rotation"]} for p in ("nw", "ne", "sw", "se")},
+            },
+        )
+        host_c.post(reverse("next_clover", args=[room.code]))
+        room.refresh_from_db()
+        self.assertEqual(room.status, Room.STATUS_FINISHED)
+        self.assertEqual(len(room.session_history), 1)
+        self.assertEqual(room.session_history[0]["perfect_clovers"], 2)
+
+        # Play again removes bot players
+        host_c.post(reverse("play_again", args=[room.code]))
+        self.assertFalse(Player.objects.filter(room=room, is_bot=True).exists())
+
+    def test_consensus_ready_undo_restore_leave_and_transfer_host(self):
+        room, (alice_c, bob_c, cara_c) = self._create_room_with_players(("Alice", "Bob", "Cara"))
+        alice_c.post(reverse("start_game", args=[room.code]))
+        for c in (alice_c, bob_c, cara_c):
+            c.post(
+                reverse("submit_clues", args=[room.code]),
+                content_type="application/json",
+                data={"n": "sky1", "e": "oak2", "s": "gem3", "w": "dew4"},
+            )
+
+        alice = Player.objects.get(room=room, name="Alice")
+        bob = Player.objects.get(room=room, name="Bob")
+        truth = alice.clover.data["arrangement"]
+
+        # Place 4 exact cards on Alice's clover
+        for pos in ("nw", "ne", "sw", "se"):
+            bob_c.post(
+                reverse("update_board", args=[room.code]),
+                content_type="application/json",
+                data={
+                    "action": "place",
+                    "pos": pos,
+                    "idx": truth[pos]["card_idx"],
+                    "rotation": truth[pos]["rotation"],
+                    "clover_index": 0,
+                },
+            )
+
+        # Bob votes ready (1/2)
+        r1 = bob_c.post(
+            reverse("toggle_ready", args=[room.code]),
+            content_type="application/json",
+            data={"clover_index": 0},
+        )
+        self.assertEqual(r1.status_code, 200)
+        self.assertFalse(r1.json()["auto_submitted"])
+        self.assertEqual(r1.json()["required_votes"], 2)
+
+        # Editing the board via restore (Undo) clears ready_voters
+        rest = cara_c.post(
+            reverse("update_board", args=[room.code]),
+            content_type="application/json",
+            data={
+                "action": "restore",
+                "clover_index": 0,
+                "board": {
+                    "nw": {"idx": truth["nw"]["card_idx"], "rotation": truth["nw"]["rotation"]},
+                    "ne": {"idx": truth["ne"]["card_idx"], "rotation": truth["ne"]["rotation"]},
+                    "sw": {"idx": truth["sw"]["card_idx"], "rotation": truth["sw"]["rotation"]},
+                    "se": {"idx": truth["se"]["card_idx"], "rotation": truth["se"]["rotation"]},
+                },
+            },
+        )
+        self.assertEqual(rest.status_code, 200)
+        self.assertEqual(rest.json()["ready_voters"], [])
+
+        # Both Bob and Cara vote ready -> auto-submits Attempt 1 for 6/6!
+        bob_c.post(reverse("toggle_ready", args=[room.code]), content_type="application/json", data={"clover_index": 0})
+        r2 = cara_c.post(reverse("toggle_ready", args=[room.code]), content_type="application/json", data={"clover_index": 0})
+        self.assertEqual(r2.status_code, 200)
+        self.assertTrue(r2.json()["auto_submitted"])
+        self.assertEqual(r2.json()["score"], 6)
+
+        # Transfer host from Alice to Bob, then Bob leaves -> crown passes to remaining player
+        self.assertEqual(
+            alice_c.post(reverse("transfer_host", args=[room.code, bob.id])).status_code,
+            200,
+        )
+        bob.refresh_from_db()
+        self.assertTrue(bob.is_host)
+        self.assertEqual(bob_c.post(reverse("leave_room", args=[room.code])).status_code, 200)
+        self.assertFalse(Player.objects.filter(id=bob.id).exists())
+        self.assertTrue(Player.objects.filter(room=room, is_host=True).exists())
+
+    def test_daily_challenge_endpoints_and_no_solution_leak(self):
+        self.assertEqual(self.client.get(reverse("daily_view")).status_code, 200)
+        today_res = self.client.get(reverse("daily_today"))
+        self.assertEqual(today_res.status_code, 200)
+        data = today_res.json()
+        self.assertNotIn("arrangement", data)
+        self.assertEqual(len(data["cards"]), 5)
+
+        daily = get_daily_puzzle(datetime.date.fromisoformat(data["date"]))
+        truth = daily["arrangement"]
+        wrong_one = {
+            p: {"idx": truth[p]["card_idx"], "rotation": truth[p]["rotation"]}
+            for p in ("nw", "ne", "sw", "se")
+        }
+        wrong_one["se"]["rotation"] = (wrong_one["se"]["rotation"] + 1) % 4
+
+        # Attempt 1 partial -> resolved=False, NO solution leaked
+        att1 = self.client.post(
+            reverse("daily_check"),
+            content_type="application/json",
+            data={"date": data["date"], "attempt": 1, "arrangement": wrong_one},
+        )
+        self.assertEqual(att1.status_code, 200)
+        self.assertFalse(att1.json()["resolved"])
+        self.assertNotIn("solution", att1.json())
+        self.assertEqual(att1.json()["correct_positions"], ["nw", "ne", "sw"])
+
+        # Attempt 2 exact -> resolved=True, 4 pts, solution returned
+        exact = {
+            p: {"idx": truth[p]["card_idx"], "rotation": truth[p]["rotation"]}
+            for p in ("nw", "ne", "sw", "se")
+        }
+        att2 = self.client.post(
+            reverse("daily_check"),
+            content_type="application/json",
+            data={"date": data["date"], "attempt": 2, "arrangement": exact},
+        )
+        self.assertEqual(att2.status_code, 200)
+        self.assertTrue(att2.json()["resolved"])
+        self.assertEqual(att2.json()["score"], 4)
+        self.assertIn("solution", att2.json())
+
+    @override_settings(RATE_LIMIT_ENABLED=True)
+    def test_rate_limit_blocks_excessive_requests(self):
+        cache.clear()
+        for _ in range(30):
+            r = self.client.post(
+                reverse("daily_check"),
+                content_type="application/json",
+                data={"attempt": 1},
+            )
+            self.assertNotEqual(r.status_code, 429)
+        blocked = self.client.post(
+            reverse("daily_check"),
+            content_type="application/json",
+            data={"attempt": 1},
+        )
+        self.assertEqual(blocked.status_code, 429)

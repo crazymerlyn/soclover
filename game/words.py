@@ -226,3 +226,190 @@ WORD_CARDS = [
     ("CANARY", "CHRYSALIS", "DIADEM", "GALLERY"),
     ("CANDELABRA", "CIGAR", "DIAPHRAGM", "GALOSHES"),
 ]
+
+POP_CULTURE_CARDS = [
+    ("JEDI", "MARIO", "OSCAR", "BEATLES"),
+    ("HOGWARTS", "ZELDA", "EMMY", "NIRVANA"),
+    ("GOTHAM", "PIKACHU", "GRAMMY", "ELVIS"),
+    ("WAKANDA", "TETRIS", "TONY", "MOZART"),
+    ("MORDOR", "PACMAN", "GOLDEN", "BEYONCE"),
+    ("NARNIA", "SONIC", "SUNDANCE", "MADONNA"),
+    ("STARSHIP", "MINECRAFT", "CANNES", "PRINCE"),
+    ("LIGHTSABER", "FORTNITE", "BAFTA", "CHOPIN"),
+    ("DRACULA", "POKEMON", "SITCOM", "JAZZ"),
+    ("FRANKENSTEIN", "AVATAR", "WESTERN", "TECHNO"),
+    ("SHERLOCK", "TITANIC", "THRILLER", "DISCO"),
+    ("GODZILLA", "INCEPTION", "MUSICAL", "REGGAE"),
+    ("KINGKONG", "MATRIX", "ANIME", "OPERA"),
+    ("TARZAN", "GLADIATOR", "NOIR", "BLUEGRASS"),
+    ("ZORRO", "JAWS", "FANTASY", "GOSPEL"),
+    ("ROBINHOOD", "ROCKY", "COMEDY", "GRUNGE"),
+    ("HERCULES", "ALIEN", "HORROR", "FUNK"),
+    ("ODYSSEUS", "FROZEN", "DOCUMENTARY", "SALSA"),
+    ("THOR", "SHREK", "MYSTERY", "KISS"),
+    ("LOKI", "TOYSTORY", "SEQUEL", "QUEEN"),
+    ("BATMAN", "FINDINGNEMO", "REBOOT", "ABBA"),
+    ("SPIDERMAN", "JURASSIC", "CAMEO", "BOWIE"),
+    ("WONDERWOMAN", "PARASITE", "TRAILER", "DOLLY"),
+    ("SUPERMAN", "DUNE", "SPOILER", "BACH"),
+    ("DEADPOOL", "CASABLANCA", "SCRIPT", "TAYLOR"),
+    ("WOLVERINE", "GOODFELLAS", "DIRECTOR", "DRAKE"),
+    ("IRONMAN", "BRAVEHEART", "STUNT", "ADELE"),
+    ("GROOT", "CLUELESS", "AUDITION", "RIHANNA"),
+    ("YODA", "GREASE", "BLOCKBUSTER", "SINATRA"),
+    ("VOLDEMORT", "PSYCHO", "MATINEE", "CLAPTON"),
+    ("GANDALF", "VERTIGO", "ENCORE", "HENDRIX"),
+    ("KATNISS", "AMADEUS", "KARAOKE", "FLEETWOOD"),
+    ("BOND", "CHINATOWN", "PODCAST", "OUTKAST"),
+    ("BORG", "FARGO", "STREAMING", "GORILLAZ"),
+    ("DALEK", "PULPFICTION", "VINYL", "METALLICA"),
+    ("PIKMIN", "INTERSTELLAR", "COSPLAY", "COLDPLAY"),
+    ("KIRBY", "WHIPLASH", "ARCADE", "RADIOHEAD"),
+    ("SAMUS", "ARRIVAL", "JOYSTICK", "DAFTPUNK"),
+    ("KRATOS", "MOONLIGHT", "CONSOLE", "PARAMORE"),
+    ("CORTANA", "LAWRENCELAB", "PIXEL", "BONJOVI"),
+]
+
+FOOD_TRAVEL_CARDS = [
+    ("CROISSANT", "TOKYO", "PAELLA", "SAFARI"),
+    ("ESPRESSO", "PARIS", "RAMEN", "CRUISE"),
+    ("TIRAMISU", "CAIRO", "TACOS", "GLACIER"),
+    ("GELATO", "VENICE", "SUSHI", "HOSTEL"),
+    ("BAGUETTE", "LONDON", "CURRY", "PASSPORT"),
+    ("PRETZEL", "PRAGUE", "PHO", "GONDOLA"),
+    ("PIZZA", "ROME", "KIMCHI", "BACKPACK"),
+    ("WAFFLE", "BRUSSELS", "CEVICHE", "COMPASS"),
+    ("PANCAKE", "KYOTO", "FALAFEL", "LUGGAGE"),
+    ("DONUT", "SYDNEY", "GYOZA", "RESORT"),
+    ("CHURRO", "MADRID", "BAKLAVA", "FERRY"),
+    ("MACARON", "VIENNA", "BIBIMBAP", "CAMPING"),
+    ("RISOTTO", "MILAN", "POUTINE", "TERMINAL"),
+    ("GNOCCHI", "ATHENS", "PIEROGI", "ISLAND"),
+    ("RAVIOLI", "LISBON", "HUMMUS", "CUSTOMS"),
+    ("LASAGNA", "DUBLIN", "BIRYANI", "RUNWAY"),
+    ("FOCCACIA", "BERLIN", "GOULASH", "BOARDING"),
+    ("BRIOCHE", "OSLO", "SHAWARMA", "ITINERARY"),
+    ("CANNOLI", "NAPLES", "EMPANADA", "SOUVENIR"),
+    ("SCONE", "EDINBURGH", "PADTHAI", "HARBOR"),
+    ("MUFFIN", "SEATTLE", "SAMOSA", "TROLLEY"),
+    ("CUPCAKE", "MIAMI", "TAGINE", "CANYON"),
+    ("BROWNIE", "DENVER", "FONDUE", "VOLCANO"),
+    ("CHEESECAKE", "CHICAGO", "TEMPURA", "LAGOON"),
+    ("SORBET", "HAVANA", "GNOCCHETTI", "FJORD"),
+    ("MOUSSE", "GENEVA", "TERIYAKI", "DESERT"),
+    ("PUDDING", "OXFORD", "CHUTNEY", "RAINFOREST"),
+    ("CREPE", "MONTREAL", "TZATZIKI", "WATERFALL"),
+    ("STRUDEL", "MUNICH", "AREPA", "ARCHIPELAGO"),
+    ("ECLAIR", "NICE", "PUPUSA", "MONUMENT"),
+    ("TOAST", "AUSTIN", "FEIJOADA", "POSTCARD"),
+    ("OMELLETE", "BOULDER", "DOLMA", "GUIDEBOOK"),
+    ("AVOCADO", "OAXACA", "BORSCHT", "VISA"),
+    ("MANGO", "BANGKOK", "LASSI", "JETLAG"),
+    ("PINEAPPLE", "HONOLULU", "MATCHA", "LAYOVER"),
+    ("COCONUT", "BALI", "CHAI", "SLEEPER"),
+    ("BLUEBERRY", "PORTLAND", "SANGRIA", "CABLECAR"),
+    ("CHERRY", "SEOUL", "MOJITO", "SHINKANSEN"),
+    ("POMEGRANATE", "ISTANBUL", "KEFIR", "BASECAMP"),
+    ("APRICOT", "MARRAKECH", "KOMBUCHA", "OVERLOOK"),
+]
+
+FAMILY_CARDS = [
+    ("PUPPY", "SLIDE", "BANANA", "CLOUD"),
+    ("KITTEN", "SWING", "COOKIE", "STAR"),
+    ("BUNNY", "TRAMPOLINE", "APPLE", "RAINBOW"),
+    ("DUCKLING", "SANDBOX", "PIZZA", "MOON"),
+    ("PANDA", "BICYCLE", "CUPCAKE", "SUN"),
+    ("KOALA", "SKATEBOARD", "ICECREAM", "OCEAN"),
+    ("DOLPHIN", "KITE", "POPCORN", "MOUNTAIN"),
+    ("PENGUIN", "BALLOON", "PANCAKE", "FOREST"),
+    ("ELEPHANT", "PUZZLE", "STRAWBERRY", "RIVER"),
+    ("GIRAFFE", "CRAYON", "MUFFIN", "BEACH"),
+    ("ZEBRA", "PAINTBRUSH", "CHERRY", "ISLAND"),
+    ("MONKEY", "LEGO", "PRETZEL", "VOLCANO"),
+    ("TURTLE", "BACKPACK", "WAFFLE", "CASTLE"),
+    ("FROG", "LUNCHBOX", "CARROT", "TENT"),
+    ("OWL", "STORYBOOK", "PEANUT", "BRIDGE"),
+    ("FOX", "TEDDYBEAR", "CHEESE", "GARDEN"),
+    ("BEAR", "TREEHOUSE", "HONEY", "LAKE"),
+    ("LION", "FIRETRUCK", "DONUT", "CAVE"),
+    ("TIGER", "TRAIN", "ORANGE", "MEADOW"),
+    ("WHALE", "AIRPLANE", "MELON", "SNOWMAN"),
+    ("OCTOPUS", "ROCKET", "GRAPE", "LIGHTHOUSE"),
+    ("BUTTERFLY", "SUBMARINE", "LEMON", "WINDMILL"),
+    ("LADYBUG", "SAILBOAT", "PEACH", "BARN"),
+    ("BEE", "HELICOPTER", "BERRY", "IGLOO"),
+    ("DINOSAUR", "TRACTOR", "NOODLE", "PYRAMID"),
+    ("UNICORN", "SCOOTER", "CANDY", "WATERFALL"),
+    ("DRAGON", "WAGON", "JELLY", "COMET"),
+    ("PIRATE", "DRUM", "PICKLE", "DESERT"),
+    ("WIZARD", "GUITAR", "BISCUIT", "GLACIER"),
+    ("ROBOT", "PIANO", "PUMPKIN", "CIRCUS"),
+    ("ASTRONAUT", "TRUMPET", "SPAGHETTI", "ZOO"),
+    ("MERMAID", "WHISTLE", "TACO", "PARK"),
+    ("KNIGHT", "CAMERA", "POTATO", "FARM"),
+    ("FAIRY", "FLASHLIGHT", "CORN", "SCHOOL"),
+    ("HERO", "UMBRELLA", "PEAR", "MUSEUM"),
+    ("MAGICIAN", "COMPASSONE", "BREAD", "LIBRARY"),
+    ("DETECTIVE", "MAGNET", "BUTTER", "AQUARIUM"),
+    ("CHEF", "CLOCK", "MILK", "BAKERY"),
+    ("PILOT", "MIRROR", "JUICE", "HARBOR"),
+    ("SAILOR", "LANTERN", "CAKE", "PLANET"),
+]
+
+WORD_PACKS = {
+    "classic": WORD_CARDS,
+    "pop_culture": POP_CULTURE_CARDS,
+    "food_travel": FOOD_TRAVEL_CARDS,
+    "family": FAMILY_CARDS,
+}
+
+WORD_PACK_LABELS = {
+    "classic": "Classic (220)",
+    "pop_culture": "Pop Culture (40)",
+    "food_travel": "Food & Travel (40)",
+    "family": "Family & Kids (40)",
+    "custom": "Custom Words",
+}
+
+
+def build_custom_deck(words_input):
+    """Normalize custom words into 4-word card tuples. Needs at least 16 unique words."""
+    import re
+
+    if isinstance(words_input, str):
+        raw_tokens = re.split(r"[\s,;]+", words_input)
+    elif isinstance(words_input, (list, tuple)):
+        raw_tokens = []
+        for item in words_input:
+            raw_tokens.extend(re.split(r"[\s,;]+", str(item)))
+    else:
+        raw_tokens = []
+
+    seen = set()
+    unique_words = []
+    for tok in raw_tokens:
+        clean = tok.strip().upper()
+        if not clean or len(clean) > 24:
+            continue
+        if clean not in seen:
+            seen.add(clean)
+            unique_words.append(clean)
+
+    card_count = len(unique_words) // 4
+    if card_count < 4:
+        return []
+    return [
+        tuple(unique_words[i * 4 : (i + 1) * 4]) for i in range(card_count)
+    ]
+
+
+def get_deck_for_room(room):
+    """Return the card list for a Room based on room.word_pack / room.custom_words."""
+    pack = getattr(room, "word_pack", "classic") or "classic"
+    if pack == "custom":
+        custom_deck = build_custom_deck(getattr(room, "custom_words", []) or [])
+        if len(custom_deck) >= 4:
+            return custom_deck
+        return WORD_CARDS
+    return WORD_PACKS.get(pack, WORD_CARDS)
+

@@ -9,6 +9,8 @@ class RoomAdmin(admin.ModelAdmin):
         "code",
         "status",
         "game_mode",
+        "word_pack",
+        "ai_clover_count",
         "decoy_count",
         "writing_timer_seconds",
         "round_number",
@@ -20,8 +22,8 @@ class RoomAdmin(admin.ModelAdmin):
 
 @admin.register(Player)
 class PlayerAdmin(admin.ModelAdmin):
-    list_display = ("name", "room", "is_host", "is_visitor", "score", "order")
-    list_filter = ("is_host", "is_visitor", "room__status")
+    list_display = ("name", "room", "is_host", "is_visitor", "is_bot", "score", "order")
+    list_filter = ("is_host", "is_visitor", "is_bot", "room__status")
     search_fields = ("name", "room__code")
 
 

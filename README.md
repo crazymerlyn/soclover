@@ -27,36 +27,27 @@ For end-to-end headless browser tests (requires Chrome + `requirements-dev.txt`)
 
 ---
 
-## How to Play
+## Features & How to Play
 
-### 1. Lobby & Settings
-1. Create a room and share the 6-letter code or invite link (`/?code=XXXXXX`).
-2. The host can choose:
-   - **Mode:** **Official Co-op** (shared live board, 2 attempts, team score) or **Competitive** (independent guesses, individual leaderboard).
+### 1. Daily Clover Challenge (`/daily/`) 🌟
+- One shared puzzle every day (`45` curated hand-crafted puzzles), playable solo in 60 seconds with local streak tracking and a shareable emoji result card.
+
+### 2. Lobby, QR Invites & Party Settings
+1. Create a room and share the 6-letter code, invite link (`/?code=XXXXXX`), or scannable **QR code**.
+2. Host controls:
+   - **Mode:** **Official Co-op** (shared live board, 2 attempts, Ready consensus voting) or **Competitive** (independent guesses, individual leaderboard).
+   - **Word Pack:** **Classic (220)**, **Pop Culture (40)**, **Food & Travel (40)**, **Family & Kids (40)**, or **Custom Words**.
    - **Decoy Cards:** `0` (Easy), `1` (Official Standard), or `2` (Expert).
+   - **AI CloverBot Clovers:** Add `0`, `1`, or `2` extra bot-clued puzzles for solo or 2-player sessions.
    - **Writing Timer:** `Off`, `2 min`, `3 min`, or `5 min`.
-3. Players can bookmark their **My Rejoin Link** (`/room/<CODE>/rejoin/<TOKEN>/`) in case they disconnect.
+3. Players can bookmark their **Rejoin Link** (`/room/<CODE>/rejoin/<TOKEN>/`), pass the host crown (`👑`), or leave cleanly at any time.
 
-### 2. Writing Phase ✏️
-Each player secretly receives 4 cards in a `2×2` clover (`NW / NE / SW / SE`). Across rounds in the same room, previously dealt cards are tracked so players get fresh cards.
-- Write **one single-word clue** on each outer leaf (`N`, `E`, `S`, `W`).
-- Clues cannot match any card word or simple plural/stem variant on your clover.
-- Typed clues auto-save locally in `localStorage`, and submitted clues can be reopened via **Edit Clues** while others are still writing.
+### 3. Tabletop Controls & Accessibility
+- **Clue Spotlight:** Click any clue leaf to highlight its two edge words and dim unrelated cards.
+- **Pre-rotate & Undo:** Spin cards directly in the pool (`↻`), place via click/tap-to-swap/drag/touch-drag, and undo moves (`↶ Undo` or `Ctrl+Z`).
+- **Keyboard Shortcuts:** `1`–`6` selects pool cards, Arrow keys move slot focus, `R`/`Shift+R` rotates, `Delete`/`Backspace` removes, `Ctrl+Z` undoes.
+- **Dark Mode & Sound:** Persistent light/dark theme toggle (`🌙 / ☀️`) and synthesized Web Audio chimes (`🔊 / 🔇`).
+- **Session Stats:** Multi-round highlights (`Rounds`, `Best %`, `High Score`, `Perfect 6/6s`) across `Play Again` rounds with non-repeating card dealing.
 
-### 3. Guessing & Scoring 🔍
-- **Official Co-op:** The clover owner watches silently (with optional secret solution peek) while teammates collaborate live via click, tap-to-swap, desktop drag-and-drop, or touch drag-and-drop, rotating cards 90° (`↺ / ↻` or `R` / `Shift+R`).
-  - **Attempt 1:** Exact 4/4 match earns **6 points**! Otherwise exact cards lock in (`✓`) and wrong cards return to the pool.
-  - **Attempt 2:** Earn **1 point** per exact card (max 4 points).
-- **Competitive:** Everyone guesses privately on their own board (1 point per exact card) and compares scores on the leaderboard.
-
-### 4. Final Scoreboard & Play Again 🏆
-Share a Wordle-style summary via **Copy Results**, or click **Play Again** to return everyone to the lobby for the next round.
-
----
-
-## Architecture & Operations
-
-- `game/words.py` — 220 curated cards (880 strictly unique everyday single words).
-- `game/game_logic.py` — Pure 4-way rotation math, stem/plural clue checks, evaluation, activity log, and team rank tiers.
-- `game/views.py` — ETag/`304 Not Modified` polling, throttled `last_active` writes, lock-free healthy host checks, Co-op/Competitive endpoints, session rejoin, and `/api/cron/cleanup/` (secured with `CRON_SECRET`).
-- `vercel.json` — Vercel Django config + daily cleanup schedule (`0 4 * * *` → `/api/cron/cleanup/`).
+### 4. Production Hardening
+- Weak `ETag` / `304 Not Modified` polling, throttled `last_active` writes, lock-free healthy host checks, cache-backed `@rate_limit` protection on write endpoints, and daily room cleanup via `/api/cron/cleanup/`.

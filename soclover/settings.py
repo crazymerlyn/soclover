@@ -1,5 +1,6 @@
 from pathlib import Path
 import os
+import sys
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -128,5 +129,16 @@ if not DEBUG:
 
 STATIC_URL = '/static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
+
+CACHES = {
+    'default': {
+        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+        'LOCATION': 'soclover-cache',
+    }
+}
+RATE_LIMIT_ENABLED = (
+    os.environ.get('DJANGO_RATE_LIMIT', 'True').lower() in ('true', '1', 'yes')
+    and ('test' not in sys.argv)
+)
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'

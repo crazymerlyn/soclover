@@ -6,6 +6,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="icon" type="image/x-icon" href="{% static 'game/favicon.ico' %}">
   <title>{% block title %}So Clover Online{% endblock %}</title>
+  <script>
+  (() => {
+    try {
+      const saved = localStorage.getItem('soclover_theme');
+      const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      document.documentElement.dataset.theme = saved || (prefersDark ? 'dark' : 'light');
+    } catch {
+      document.documentElement.dataset.theme = 'light';
+    }
+  })();
+  </script>
   <link rel="stylesheet" href="{% static 'game/soclover.css' %}">
   {% block extra_style %}{% endblock %}
 </head>
@@ -16,6 +27,8 @@
     <h1>So Clover</h1>
   </a>
   <div class="header-actions">
+    <a href="{% url 'daily_view' %}" class="btn-header">🌟 Daily</a>
+    <button type="button" id="themeToggleBtn" class="btn-header" onclick="toggleTheme()" title="Toggle dark/light theme">🌙</button>
     <button type="button" id="soundToggleBtn" class="btn-header" onclick="toggleSound()" title="Toggle sound effects">🔊</button>
     <button type="button" class="btn-header" onclick="openRulesModal()">? Rules</button>
     {% block header_extra %}{% endblock %}
@@ -38,7 +51,7 @@
     </div>
     <div class="rules-step">
       <strong>2. Solve Clovers Together (or Compete)</strong><br>
-      Take turns revealing each player's clues plus their 4 cards and decoy card(s). In <strong>Official Co-op</strong>, the owner stays silent while teammates collaborate live to place and <strong>rotate cards 90°</strong>. (Hosts can also pick <strong>Competitive</strong> mode for independent guesses.)
+      Take turns solving each clover (plus optional AI CloverBot puzzles). Click any clue leaf to spotlight its edge, pre-rotate cards in the pool, and use click, drag, touch-drag, tap-to-swap, or keyboard shortcuts (<code>1-6</code>, Arrows, <code>R</code>, <code>Ctrl+Z</code>).
     </div>
     <div class="rules-step">
       <strong>3. Official 2-Attempt Scoring (Co-op)</strong><br>
@@ -46,8 +59,8 @@
       <strong>Attempt 2:</strong> Earn <strong>1 point</strong> per correctly placed and oriented card (max 4 points).
     </div>
     <div class="rules-step">
-      <strong>4. Beat Your Team Score</strong><br>
-      Add up every clover's points to see your team rank (max 6 × number of clovers).
+      <strong>4. Daily Challenge & Word Packs</strong><br>
+      Play today's solo <strong>Daily Clover</strong> anytime to build your streak, or pick themed & custom word packs in any room lobby.
     </div>
     <div style="text-align:right;margin-top:14px;">
       <button type="button" class="btn btn-green btn-sm" onclick="closeRulesModal()">Got it!</button>
@@ -64,8 +77,23 @@ document.addEventListener('keydown', function(e) {
   if (e.key === 'Escape') closeRulesModal();
 });
 
+function syncThemeBtn() {
+  const btn = document.getElementById('themeToggleBtn');
+  if (!btn) return;
+  const isDark = document.documentElement.dataset.theme === 'dark';
+  btn.textContent = isDark ? '☀️' : '🌙';
+}
+function toggleTheme() {
+  const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem('soclover_theme', next); } catch {}
+  syncThemeBtn();
+}
+syncThemeBtn();
+
 window.SoCloverAudio = (() => {
-  let muted = localStorage.getItem('soclover_sound') === 'off';
+  let muted = false;
+  try { muted = localStorage.getItem('soclover_sound') === 'off'; } catch {}
   let ctx = null;
 
   function syncBtn() {
@@ -91,16 +119,14 @@ window.SoCloverAudio = (() => {
       gain.connect(ctx.destination);
       osc.start(now);
       osc.stop(now + duration);
-    } catch {
-      // Ignore audio errors when blocked
-    }
+    } catch {}
   }
 
   syncBtn();
   return {
     toggle() {
       muted = !muted;
-      localStorage.setItem('soclover_sound', muted ? 'off' : 'on');
+      try { localStorage.setItem('soclover_sound', muted ? 'off' : 'on'); } catch {}
       syncBtn();
     },
     playPlace() { tone(440, 0.07, 'triangle', 0.08); },

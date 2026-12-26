@@ -25,21 +25,26 @@
   let pollIntervalMs = 2000;
 
   let renderedViewKey = '';
+  let navigating = false;
   let currentCloverKey = '';
   let localDraftBoard = { nw: null, ne: null, sw: null, se: null };
   let compDraftBoard = { nw: null, ne: null, sw: null, se: null };
+  let poolRotations = {}; // card_idx -> 0..3
+  let undoStack = [];
   let localBoardVersion = -1;
   let localAttempt = 1;
   let selectedCardIdx = null;
   let selectedSlotPos = null;
   let hoveredPos = null;
+  let focusedEdge = null;
+  let focusedSlotPos = 'nw';
   let peekSolution = false;
   let attemptFeedback = '';
   let pendingOpsCount = 0;
   let opQueue = Promise.resolve();
   let dragPayload = null;
   let touchDrag = null;
-  let lastSpinEffect = null; // { pos, dir }
+  let lastSpinEffect = null;
   let pulsedPositions = new Set();
   let confettiShownKey = '';
   let timerPlayedForDeadline = null;
@@ -84,6 +89,12 @@
     if (!myRejoinToken) return;
     const url = `${window.location.origin}/room/${ROOM_CODE}/rejoin/${myRejoinToken}/`;
     copyToClipboard(url, e.currentTarget, '🔑 Rejoin Link');
+  });
+
+  document.getElementById('leaveRoomBtn')?.addEventListener('click', async () => {
+    if (!confirm('Leave this room?')) return;
+    await apiPost(`/api/${ROOM_CODE}/leave/`, {});
+    window.location.href = '/';
   });
 
   async function apiPost(path, body) {
@@ -138,6 +149,11 @@
       out[pos] = s ? { ...s } : null;
     }
     return out;
+  }
+
+  function pushUndo(board) {
+    undoStack.push(cloneBoard(board));
+    if (undoStack.length > 20) undoStack.shift();
   }
 
   function normalizeStem(word) {
@@ -211,14 +227,16 @@
 
   // ─────────── Polling with ETag / 304 ─────────────────────────────────────
   async function poll(force = false) {
-    if (inFlightPoll) return;
+    if (inFlightPoll || navigating) return;
     inFlightPoll = true;
     try {
       const headers = {};
       if (!force && lastEtag) headers['If-None-Match'] = lastEtag;
       const resp = await fetch(`/api/${ROOM_CODE}/state/`, { headers });
-      if (resp.status === 304) return;
+      if (navigating || resp.status === 304) return;
       if (resp.status === 403 || resp.status === 404) {
+        navigating = true;
+        if (pollTimer) clearInterval(pollTimer);
         window.location.href = '/';
         return;
       }
@@ -228,6 +246,8 @@
       if (etag) lastEtag = etag;
       const state = await resp.json();
       if (state.phase === 'lobby') {
+        navigating = true;
+        if (pollTimer) clearInterval(pollTimer);
         window.location.href = `/room/${ROOM_CODE}/lobby/`;
         return;
       }
@@ -331,6 +351,7 @@
   function renderPlayerList(state) {
     const activeOwnerId = state.guessing ? state.guessing.owner_id : null;
     const isComp = state.game_mode === 'competitive';
+    const readySet = new Set(state.guessing?.ready_voters || []);
 
     document.getElementById('playerList').innerHTML = (state.players || []).map(p => {
       let dotCls = '';
@@ -338,17 +359,18 @@
         dotCls = p.clues_submitted ? 'done' : '';
       } else if (state.phase === 'guessing' || state.phase === 'scoring') {
         if (p.id === activeOwnerId) dotCls = 'active';
-        else if (isComp ? p.guess_submitted : p.clover_resolved) dotCls = 'done';
+        else if (isComp ? p.guess_submitted : (p.clover_resolved || readySet.has(p.id))) dotCls = 'done';
       } else if (state.phase === 'finished') {
         dotCls = 'done';
       }
 
       const isMe = p.id === MY_ID;
-      const canKick = isHost && !isMe;
-      const canShareRejoin = isHost && !isMe && p.rejoin_token;
+      const canKick = isHost && !isMe && !p.is_bot;
+      const canTransfer = isHost && !isMe && !p.is_bot;
+      const canShareRejoin = isHost && !isMe && !p.is_bot && p.rejoin_token;
       const scoreBadge = isComp
-        ? `<span style="margin-left:4px;font-size:0.75rem;color:var(--clover);font-weight:800;">${p.score}pt</span>`
-        : (p.clover_resolved ? `<span style="margin-left:4px;font-size:0.75rem;color:var(--clover);font-weight:800;">${p.clover_score}/6</span>` : '');
+        ? (p.is_bot ? '' : `<span style="margin-left:4px;font-size:0.75rem;color:var(--clover-dark);font-weight:800;">${p.score}pt</span>`)
+        : (p.clover_resolved ? `<span style="margin-left:4px;font-size:0.75rem;color:var(--clover-dark);font-weight:800;">${p.clover_score}/6</span>` : '');
 
       return `<div class="player-row">
         <span class="sp-dot ${dotCls}"></span>
@@ -357,12 +379,16 @@
         </span>
         ${scoreBadge}
         <div style="margin-left:auto;display:flex;align-items:center;gap:2px;">
+          ${canTransfer ? `<button type="button" class="icon-mini-btn" data-transfer-id="${p.id}" data-transfer-name="${escapeHtml(p.name)}" title="Make ${escapeHtml(p.name)} host">👑</button>` : ''}
           ${canShareRejoin ? `<button type="button" class="icon-mini-btn" data-rejoin-token="${escapeHtml(p.rejoin_token)}" title="Copy rejoin link for ${escapeHtml(p.name)}">🔗</button>` : ''}
           ${canKick ? `<button type="button" class="kick-btn" data-kick-id="${p.id}" data-kick-name="${escapeHtml(p.name)}" title="Kick player">✕</button>` : ''}
         </div>
       </div>`;
     }).join('');
 
+    document.querySelectorAll('#playerList [data-transfer-id]').forEach(btn => {
+      btn.addEventListener('click', () => transferHost(Number(btn.dataset.transferId), btn.dataset.transferName));
+    });
     document.querySelectorAll('#playerList [data-rejoin-token]').forEach(btn => {
       btn.addEventListener('click', () => {
         const url = `${window.location.origin}/room/${ROOM_CODE}/rejoin/${btn.dataset.rejoinToken}/`;
@@ -396,7 +422,7 @@
     `;
   }
 
-  // ─────────── Writing Phase (with localStorage draft & Edit Clues) ────────
+  // ─────────── Writing Phase ───────────────────────────────────────────────
   function draftStorageKey(roundNum) {
     return `soclover_draft_${ROOM_CODE}_${roundNum}_${MY_ID}`;
   }
@@ -436,7 +462,7 @@
 
     const arr = w.arrangement;
     const edges = w.edges;
-    let clues = { ...(w.clues || {}) };
+    const clues = { ...(w.clues || {}) };
     const sub = Boolean(w.submitted);
     const key = draftStorageKey(state.round_number || 1);
 
@@ -448,9 +474,7 @@
             if (!clues[k] && saved[k]) clues[k] = saved[k];
           }
         }
-      } catch {
-        // ignore storage parse error
-      }
+      } catch {}
     }
 
     const cardWordsList = [];
@@ -472,7 +496,7 @@
       </div>`;
     };
 
-    const cardHtml = pos => `<div class="board-slot">${renderCardFace(arr[pos].words, getRotation(arr[pos]), { pos })}</div>`;
+    const cardHtml = pos => `<div class="board-slot" data-slot="${pos}">${renderCardFace(arr[pos].words, getRotation(arr[pos]), { pos })}</div>`;
 
     document.getElementById('mainArea').innerHTML = `
       <div class="section-box">
@@ -511,9 +535,7 @@
             s: document.getElementById('clue_s')?.value || '',
             w: document.getElementById('clue_w')?.value || '',
           }));
-        } catch {
-          // ignore storage quota errors
-        }
+        } catch {}
       };
 
       const validateClues = () => {
@@ -525,11 +547,9 @@
           const warn = document.getElementById(`warn_${k}`);
           const val = (inp.value || '').trim();
           let msg = '';
-          if (!val) {
-            allFilled = false;
-          } else if (/\s/.test(val)) {
-            msg = 'One word only (no spaces)';
-          } else {
+          if (!val) allFilled = false;
+          else if (/\s/.test(val)) msg = 'One word only (no spaces)';
+          else {
             const conflict = clueConflictsWithCards(val, cardWordsList);
             if (conflict) msg = `Too close to "${conflict}"`;
           }
@@ -585,7 +605,7 @@
     }
   }
 
-  // ─────────── Guessing Phase (Co-op + Competitive) ────────────────────────
+  // ─────────── Guessing Phase ──────────────────────────────────────────────
   function renderGuessing(state) {
     const g = state.guessing;
     if (!g) return;
@@ -619,8 +639,12 @@
       selectedCardIdx = null;
       selectedSlotPos = null;
       hoveredPos = null;
+      focusedEdge = null;
+      focusedSlotPos = 'nw';
       peekSolution = false;
       attemptFeedback = '';
+      poolRotations = {};
+      undoStack = [];
       pulsedPositions = new Set();
       lastSpinEffect = null;
       localBoardVersion = -1;
@@ -645,6 +669,7 @@
         const first = (g.attempt_history || [])[0];
         const lockedCount = first ? (first.correct_positions || []).length : 0;
         attemptFeedback = `Attempt 1 checked: ${lockedCount}/4 cards locked in! Wrong cards returned to the pool for Attempt 2.`;
+        undoStack = [];
         window.SoCloverAudio?.playPartial();
       }
       if (turnChanged || modeChanged || g.board_version !== localBoardVersion || g.attempt !== localAttempt) {
@@ -702,13 +727,13 @@
     const slotHtml = pos => {
       const slot = board[pos];
       if (!slot) {
-        return `<div class="board-slot"><div class="drop-slot" style="cursor:default;">${isComp ? pos.toUpperCase() : 'Empty'}</div></div>`;
+        return `<div class="board-slot" data-slot="${pos}"><div class="drop-slot" style="cursor:default;">${isComp ? pos.toUpperCase() : 'Empty'}</div></div>`;
       }
       const card = getCardByIdx(cards, slot.idx);
       const centerHtml = slot.locked
         ? `<span class="lock-pill">✓ Locked</span>`
         : `${slot.by ? `<span class="by-tag">${escapeHtml(slot.by)}</span>` : '<div class="card-hole"></div>'}`;
-      return `<div class="board-slot">${renderCardFace(card ? card.words : ['?', '?', '?', '?'], getRotation(slot), {
+      return `<div class="board-slot" data-slot="${pos}">${renderCardFace(card ? card.words : ['?', '?', '?', '?'], getRotation(slot), {
         pos,
         locked: slot.locked,
         pulse: pulsedPositions.has(pos),
@@ -729,7 +754,7 @@
         </div>`;
       const solSlot = pos => {
         const c = solArr[pos];
-        return `<div class="board-slot">${renderCardFace(c ? c.words : ['?', '?', '?', '?'], getRotation(c), { pos, locked: true })}</div>`;
+        return `<div class="board-slot" data-slot="${pos}">${renderCardFace(c ? c.words : ['?', '?', '?', '?'], getRotation(c), { pos, locked: true })}</div>`;
       };
       solutionHtml = `
         <div style="margin-top:14px;">
@@ -792,6 +817,11 @@
     const allFilled = POSITIONS.every(p => Boolean(board[p]));
     const hasUnlocked = POSITIONS.some(p => board[p] && !board[p].locked);
 
+    const readyVoters = g.ready_voters || [];
+    const eligibleCount = g.eligible_guesser_count || 1;
+    const useConsensus = !isComp && eligibleCount >= 2;
+    const iAmReady = readyVoters.includes(MY_ID);
+
     const edgeWords = {
       n: derivedEdge(cards, board, 'nw', 'n', 'ne', 'n'),
       e: derivedEdge(cards, board, 'ne', 'e', 'se', 'e'),
@@ -800,7 +830,7 @@
     };
 
     const leafHtml = (edge, label) => `
-      <div class="clue-leaf clue-${edge}">
+      <div class="clue-leaf interactive-clue clue-${edge} ${focusedEdge === edge ? 'focused' : ''}" data-focus-leaf="${edge}" tabindex="0" title="Click to spotlight ${label} clue">
         <div class="clue-edge-label">${label}</div>
         <div class="clue-display">${escapeHtml(clues[edge] || '?')}</div>
         <div class="clue-words-pair">${escapeHtml(edgeWords[edge][0])} · ${escapeHtml(edgeWords[edge][1])}</div>
@@ -811,7 +841,7 @@
       if (!slot) {
         const hint = selectedCardIdx !== null ? 'Tap to place' : (selectedSlotPos ? 'Tap to move' : 'Tap or drop');
         return `<div class="board-slot" data-slot="${pos}">
-          <div class="drop-slot" data-drop-slot="${pos}">
+          <div class="drop-slot" data-drop-slot="${pos}" tabindex="0">
             <span>${pos.toUpperCase()}</span>
             <span style="font-weight:500;font-size:0.65rem;">${hint}</span>
           </div>
@@ -839,7 +869,7 @@
           slotSelected: isSelSlot,
           spinClass: spinCls,
           pulse: pulsedPositions.has(pos),
-          attrs: `data-card-slot="${pos}" ${slot.locked ? '' : 'draggable="true"'}`,
+          attrs: `data-card-slot="${pos}" tabindex="0" ${slot.locked ? '' : 'draggable="true"'}`,
           centerHtml,
         })}
       </div>`;
@@ -851,6 +881,24 @@
         ? 'Attempt 1 of 2 — Solve all 4 cards & rotations for the full 6 pts!'
         : 'Attempt 2 of 2 — Locked cards are right! Fix the remaining slots (1 pt each).');
 
+    let submitControlsHtml = '';
+    if (useConsensus) {
+      submitControlsHtml = `
+        <button type="button" id="toggleReadyBtn" class="btn ${iAmReady ? 'btn-gold' : 'btn-green'}" ${allFilled ? '' : 'disabled'}>
+          ${iAmReady ? `✓ Ready (${readyVoters.length}/${eligibleCount}) — Click to Unready` : `✓ Ready to Submit (${readyVoters.length}/${eligibleCount})`}
+        </button>
+        <button type="button" id="submitGuessBtn" class="btn btn-outline btn-sm" ${allFilled ? '' : 'disabled'}>
+          Force Submit
+        </button>
+      `;
+    } else {
+      submitControlsHtml = `
+        <button type="button" id="submitGuessBtn" class="btn btn-green" ${allFilled ? '' : 'disabled'}>
+          ${isComp ? 'Submit Guess ✔' : (g.attempt === 1 ? 'Submit Attempt 1 ✔' : 'Submit Final Guess ✔')}
+        </button>
+      `;
+    }
+
     document.getElementById('mainArea').innerHTML = `
       <div class="section-box">
         <div class="attempt-banner ${!isComp && g.attempt === 2 ? 'attempt-2' : ''}">
@@ -858,29 +906,33 @@
           <span>${g.is_solo ? 'Solo Mode' : (isComp ? 'Private Board' : 'Shared Team Board')}</span>
         </div>
 
-        ${attemptFeedback ? `<div class="msg-error" style="background:#fff8e1;border-color:#f3d27a;color:#7a4f00;">${escapeHtml(attemptFeedback)}</div>` : ''}
+        ${attemptFeedback ? `<div class="msg-error" style="background:var(--clue-bg);border-color:var(--clue-border);color:var(--clue-ink);">${escapeHtml(attemptFeedback)}</div>` : ''}
 
         <p style="font-size:0.84rem;color:var(--muted);margin-bottom:8px;">
-          Tap a card then tap a slot (or drag & drop). Tap a placed card to select & swap slots; use <strong>↺ / ↻</strong> (or <strong>R</strong>) to rotate 90°.
+          Click a clue to spotlight its edge. Pre-rotate cards in the pool (<code>↻</code>) or use <code>1-6</code>, Arrows, <code>R</code>, <code>Ctrl+Z</code>.
         </p>
 
         <div class="card-pool" id="cardPool">
-          ${cards.map(c => {
+          ${cards.map((c, idxNum) => {
             const isPlaced = placedIds.has(c.idx);
             const isSel = !isPlaced && selectedCardIdx === c.idx;
+            const rot = poolRotations[c.idx] || 0;
             return `<div class="pool-card ${isPlaced ? 'placed' : ''} ${isSel ? 'selected' : ''}"
                          data-pool-idx="${c.idx}"
+                         tabindex="${isPlaced ? '-1' : '0'}"
+                         title="Card ${idxNum + 1}"
                          ${isPlaced ? '' : 'draggable="true"'}>
-              <div class="cw cw-n">${escapeHtml(c.words[0])}</div>
-              <div class="cw cw-e">${escapeHtml(c.words[1])}</div>
-              <div class="cw cw-s">${escapeHtml(c.words[2])}</div>
-              <div class="cw cw-w">${escapeHtml(c.words[3])}</div>
+              <div class="cw cw-n">${escapeHtml(cardWord(c, 'n', rot))}</div>
+              <div class="cw cw-e">${escapeHtml(cardWord(c, 'e', rot))}</div>
+              <div class="cw cw-s">${escapeHtml(cardWord(c, 's', rot))}</div>
+              <div class="cw cw-w">${escapeHtml(cardWord(c, 'w', rot))}</div>
               <div class="card-center"><div class="card-hole"></div></div>
+              ${isPlaced ? '' : `<button type="button" class="pool-rot-btn" data-pool-rot="${c.idx}" title="Rotate card 90° in pool">↻</button>`}
             </div>`;
           }).join('')}
         </div>
 
-        <div class="clover-board">
+        <div class="clover-board" id="cloverBoard" ${focusedEdge ? `data-focus-edge="${focusedEdge}"` : ''}>
           ${leafHtml('n', 'North')}
           ${leafHtml('w', '◀ West')}
           <div class="clover-mat">${slotHtml('nw')}${slotHtml('ne')}${slotHtml('sw')}${slotHtml('se')}</div>
@@ -889,22 +941,47 @@
         </div>
 
         <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap;margin-top:14px;">
+          <button type="button" id="undoBtn" class="btn btn-ghost btn-sm" ${undoStack.length ? '' : 'disabled'}>↶ Undo</button>
           <button type="button" id="clearBoardBtn" class="btn btn-ghost btn-sm" ${hasUnlocked ? '' : 'disabled'}>Clear Unlocked</button>
-          <button type="button" id="submitGuessBtn" class="btn btn-green" ${allFilled ? '' : 'disabled'}>
-            ${isComp ? 'Submit Guess ✔' : (g.attempt === 1 ? 'Submit Attempt 1 ✔' : 'Submit Final Guess ✔')}
-          </button>
+          ${submitControlsHtml}
         </div>
       </div>
     `;
 
     lastSpinEffect = null;
     pulsedPositions = new Set();
-    wireGuesserEvents(g, isComp);
+    wireGuesserEvents(g, isComp, useConsensus);
   }
 
-  function wireGuesserEvents(g, isComp) {
+  function wireGuesserEvents(g, isComp, useConsensus) {
     const board = isComp ? compDraftBoard : localDraftBoard;
 
+    // Clue Spotlight click
+    document.querySelectorAll('[data-focus-leaf]').forEach(el => {
+      const edge = el.dataset.focusLeaf;
+      el.addEventListener('click', () => {
+        focusedEdge = focusedEdge === edge ? null : edge;
+        const boardEl = document.getElementById('cloverBoard');
+        document.querySelectorAll('[data-focus-leaf]').forEach(l => l.classList.toggle('focused', l.dataset.focusLeaf === focusedEdge));
+        if (boardEl) {
+          if (focusedEdge) boardEl.dataset.focusEdge = focusedEdge;
+          else delete boardEl.dataset.focusEdge;
+        }
+      });
+    });
+
+    // Pool card rotate button
+    document.querySelectorAll('[data-pool-rot]').forEach(btn => {
+      btn.addEventListener('click', e => {
+        e.stopPropagation();
+        const idx = Number(btn.dataset.poolRot);
+        poolRotations[idx] = ((poolRotations[idx] || 0) + 1) % 4;
+        window.SoCloverAudio?.playRotate();
+        renderGuesserView(g, isComp);
+      });
+    });
+
+    // Pool card click & drag
     document.querySelectorAll('[data-pool-idx]').forEach(el => {
       const idx = Number(el.dataset.poolIdx);
       if (el.classList.contains('placed')) return;
@@ -939,6 +1016,7 @@
     document.querySelectorAll('[data-drop-slot]').forEach(el => {
       const pos = el.dataset.dropSlot;
       el.addEventListener('click', () => {
+        focusedSlotPos = pos;
         if (selectedCardIdx !== null) {
           placeCard(pos, selectedCardIdx, g, isComp);
         } else if (selectedSlotPos && selectedSlotPos !== pos) {
@@ -965,6 +1043,7 @@
       el.addEventListener('mouseleave', () => { if (hoveredPos === pos) hoveredPos = null; });
       el.addEventListener('click', e => {
         if (e.target.closest('button')) return;
+        focusedSlotPos = pos;
         const slot = board[pos];
         if (!slot || slot.locked) return;
         if (selectedCardIdx !== null && selectedCardIdx !== slot.idx) {
@@ -1011,8 +1090,13 @@
       });
     });
 
+    document.getElementById('undoBtn')?.addEventListener('click', () => undoMove(g, isComp));
     document.getElementById('clearBoardBtn')?.addEventListener('click', () => clearUnlocked(g, isComp));
-    document.getElementById('submitGuessBtn')?.addEventListener('click', () => submitGuess(g, isComp));
+    document.getElementById('toggleReadyBtn')?.addEventListener('click', () => toggleReady(g));
+    document.getElementById('submitGuessBtn')?.addEventListener('click', () => {
+      if (useConsensus && !confirm('Submit the team board right now without waiting for all Ready votes?')) return;
+      submitGuess(g, isComp);
+    });
   }
 
   function attachTouchDnD(el, payload, g, isComp) {
@@ -1119,10 +1203,11 @@
   function placeCard(pos, idx, g, isComp) {
     const board = isComp ? compDraftBoard : localDraftBoard;
     if (board[pos]?.locked) return;
-    let rot = 0;
+    pushUndo(board);
+    let rot = poolRotations[idx] || 0;
     for (const k of POSITIONS) {
       if (board[k] && board[k].idx === idx) {
-        if (board[k].locked) return;
+        if (board[k].locked) { undoStack.pop(); return; }
         rot = getRotation(board[k]);
         board[k] = null;
       }
@@ -1130,6 +1215,7 @@
     board[pos] = { idx, rotation: rot, locked: false, by: 'you' };
     selectedCardIdx = null;
     selectedSlotPos = null;
+    focusedSlotPos = pos;
     window.SoCloverAudio?.playPlace();
     renderGuesserView(g, isComp);
     if (!isComp) enqueueBoardOp({ action: 'place', pos, idx, rotation: rot }, g);
@@ -1139,6 +1225,7 @@
     const board = isComp ? compDraftBoard : localDraftBoard;
     const slot = board[pos];
     if (!slot || slot.locked) return;
+    pushUndo(board);
     slot.rotation = ((getRotation(slot) + delta) % 4 + 4) % 4;
     slot.by = 'you';
     lastSpinEffect = { pos, dir: delta };
@@ -1151,6 +1238,7 @@
     const board = isComp ? compDraftBoard : localDraftBoard;
     const slot = board[pos];
     if (!slot || slot.locked) return;
+    pushUndo(board);
     board[pos] = null;
     if (selectedSlotPos === pos) selectedSlotPos = null;
     renderGuesserView(g, isComp);
@@ -1160,10 +1248,12 @@
   function swapCards(fromPos, toPos, g, isComp) {
     const board = isComp ? compDraftBoard : localDraftBoard;
     if (board[fromPos]?.locked || board[toPos]?.locked) return;
+    pushUndo(board);
     const tmp = board[fromPos];
     board[fromPos] = board[toPos];
     board[toPos] = tmp;
     selectedSlotPos = null;
+    focusedSlotPos = toPos;
     window.SoCloverAudio?.playPlace();
     renderGuesserView(g, isComp);
     if (!isComp) enqueueBoardOp({ action: 'swap', from_pos: fromPos, to_pos: toPos }, g);
@@ -1171,6 +1261,7 @@
 
   function clearUnlocked(g, isComp) {
     const board = isComp ? compDraftBoard : localDraftBoard;
+    pushUndo(board);
     for (const pos of POSITIONS) {
       if (board[pos] && !board[pos].locked) board[pos] = null;
     }
@@ -1178,6 +1269,45 @@
     selectedSlotPos = null;
     renderGuesserView(g, isComp);
     if (!isComp) enqueueBoardOp({ action: 'clear' }, g);
+  }
+
+  function undoMove(g, isComp) {
+    if (!undoStack.length) return;
+    const prev = undoStack.pop();
+    const board = isComp ? compDraftBoard : localDraftBoard;
+    for (const pos of POSITIONS) {
+      if (board[pos]?.locked) continue;
+      board[pos] = prev[pos] ? { ...prev[pos], locked: false } : null;
+    }
+    selectedSlotPos = null;
+    renderGuesserView(g, isComp);
+    if (!isComp) enqueueBoardOp({ action: 'restore', board: cloneBoard(board) }, g);
+  }
+
+  async function toggleReady(g) {
+    const btn = document.getElementById('toggleReadyBtn');
+    if (btn) btn.disabled = true;
+    await opQueue;
+    const res = await apiPost(`/api/${ROOM_CODE}/toggle-ready/`, {
+      clover_index: g.clover_index,
+    });
+    if (res.success && res.auto_submitted) {
+      if (res.score === 6) window.SoCloverAudio?.playSuccess();
+      else window.SoCloverAudio?.playPartial();
+      if (!res.resolved) {
+        const lockedCount = (res.correct_positions || []).length;
+        attemptFeedback = `Attempt 1: ${lockedCount}/4 cards locked in! Wrong cards returned to the pool.`;
+        undoStack = [];
+      } else {
+        attemptFeedback = '';
+      }
+      poll(true);
+    } else if (res.success) {
+      poll(true);
+    } else {
+      alert(res.error || 'Could not toggle ready.');
+      poll(true);
+    }
   }
 
   async function submitGuess(g, isComp) {
@@ -1217,6 +1347,7 @@
       localAttempt = res.next_attempt;
       selectedCardIdx = null;
       selectedSlotPos = null;
+      undoStack = [];
       if (!res.resolved) {
         const lockedCount = (res.correct_positions || []).length;
         attemptFeedback = `Attempt 1: ${lockedCount}/4 cards locked in! Wrong cards returned to the pool.`;
@@ -1233,6 +1364,7 @@
     }
   }
 
+  // Full keyboard navigation
   document.addEventListener('keydown', e => {
     if (!lastState || lastState.phase !== 'guessing') return;
     const g = lastState.guessing;
@@ -1242,16 +1374,67 @@
     if (['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
 
     const board = isComp ? compDraftBoard : localDraftBoard;
+    const cards = g.cards || [];
+
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+      e.preventDefault();
+      undoMove(g, isComp);
+      return;
+    }
     if (e.key === 'Escape') {
       selectedCardIdx = null;
       selectedSlotPos = null;
+      focusedEdge = null;
       renderGuesserView(g, isComp);
-    } else if (e.key === 'r' || e.key === 'R') {
+      return;
+    }
+    if (e.key >= '1' && e.key <= '6') {
+      const card = cards[Number(e.key) - 1];
+      const placedIds = new Set(POSITIONS.map(p => board[p]?.idx).filter(x => x !== undefined));
+      if (card && !placedIds.has(card.idx)) {
+        selectedSlotPos = null;
+        selectedCardIdx = selectedCardIdx === card.idx ? null : card.idx;
+        renderGuesserView(g, isComp);
+      }
+      return;
+    }
+    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+      const map = {
+        nw: { ArrowRight: 'ne', ArrowDown: 'sw' },
+        ne: { ArrowLeft: 'nw', ArrowDown: 'se' },
+        sw: { ArrowRight: 'se', ArrowUp: 'nw' },
+        se: { ArrowLeft: 'sw', ArrowUp: 'ne' },
+      };
+      const nextPos = map[focusedSlotPos]?.[e.key];
+      if (nextPos) {
+        e.preventDefault();
+        focusedSlotPos = nextPos;
+        document.querySelector(`[data-slot="${nextPos}"] [tabindex]`)?.focus();
+      }
+      return;
+    }
+    if (e.key === 'r' || e.key === 'R') {
+      if (selectedCardIdx !== null) {
+        const delta = e.shiftKey ? 3 : 1;
+        poolRotations[selectedCardIdx] = ((poolRotations[selectedCardIdx] || 0) + delta) % 4;
+        window.SoCloverAudio?.playRotate();
+        renderGuesserView(g, isComp);
+        return;
+      }
       const targetPos = (selectedSlotPos && board[selectedSlotPos] && !board[selectedSlotPos].locked ? selectedSlotPos : null)
         || (hoveredPos && board[hoveredPos] && !board[hoveredPos].locked ? hoveredPos : null)
+        || (board[focusedSlotPos] && !board[focusedSlotPos].locked ? focusedSlotPos : null)
         || POSITIONS.find(p => board[p] && !board[p].locked);
       if (targetPos) {
         rotateCard(targetPos, e.shiftKey ? -1 : 1, g, isComp);
+      }
+      return;
+    }
+    if (e.key === 'Delete' || e.key === 'Backspace') {
+      const target = selectedSlotPos || hoveredPos || focusedSlotPos;
+      if (target && board[target] && !board[target].locked) {
+        e.preventDefault();
+        removeCard(target, g, isComp);
       }
     }
   });
@@ -1291,7 +1474,7 @@
 
     const solSlot = pos => {
       const c = correctArr[pos];
-      return `<div class="board-slot">${renderCardFace(c ? c.words : ['?', '?', '?', '?'], getRotation(c), { pos, locked: true })}</div>`;
+      return `<div class="board-slot" data-slot="${pos}">${renderCardFace(c ? c.words : ['?', '?', '?', '?'], getRotation(c), { pos, locked: true })}</div>`;
     };
 
     if (isComp) {
@@ -1299,7 +1482,7 @@
         <div class="clover-summary-row" style="margin-bottom:8px;">
           <div class="clover-summary-head">
             <strong>${escapeHtml(cg.guesser_name)}${cg.guesser_id === MY_ID ? ' (you)' : ''}</strong>
-            <strong style="color:var(--clover);font-size:1.1rem;">${cg.score} / 4</strong>
+            <strong style="color:var(--clover-dark);font-size:1.1rem;">${cg.score} / 4</strong>
           </div>
         </div>
       `).join('');
@@ -1334,7 +1517,6 @@
       return;
     }
 
-    // Co-op Scoring Reveal
     const celKey = `${state.round_number}:${g.owner_id}:${g.clover_index}`;
     if (sc.clover_score === 6 && confettiShownKey !== celKey) {
       confettiShownKey = celKey;
@@ -1365,10 +1547,10 @@
       </div>`;
     const teamSlot = pos => {
       const slot = finalBoard[pos];
-      if (!slot) return `<div class="board-slot"><div class="drop-slot">Empty</div></div>`;
+      if (!slot) return `<div class="board-slot" data-slot="${pos}"><div class="drop-slot">Empty</div></div>`;
       const card = getCardByIdx(cards, slot.idx);
       const isOk = correctSet.has(pos);
-      return `<div class="board-slot">
+      return `<div class="board-slot" data-slot="${pos}">
         ${renderCardFace(card ? card.words : ['?', '?', '?', '?'], getRotation(slot), {
           pos,
           locked: isOk,
@@ -1437,7 +1619,7 @@
     }
   }
 
-  // ─────────── Finished Phase & Shareable Results ──────────────────────────
+  // ─────────── Finished Phase & Session Stats ──────────────────────────────
   function buildShareSummary(state) {
     const f = state.finished;
     if (state.game_mode === 'competitive') {
@@ -1486,7 +1668,7 @@
         </div>`;
       const solSlot = pos => {
         const entry = arr[pos];
-        return `<div class="board-slot">${renderCardFace(entry ? entry.words : ['?', '?', '?', '?'], getRotation(entry), { pos, locked: true })}</div>`;
+        return `<div class="board-slot" data-slot="${pos}">${renderCardFace(entry ? entry.words : ['?', '?', '?', '?'], getRotation(entry), { pos, locked: true })}</div>`;
       };
 
       return `
@@ -1501,12 +1683,12 @@
             ${isComp ? '' : `
               <div style="display:flex;align-items:center;gap:8px;">
                 <span class="badge ${c.perfect_first_try ? 'you' : ''}">${c.perfect_first_try ? '1st Try ★' : `${c.attempts_used || 1} Tries`}</span>
-                <strong style="color:var(--clover);font-size:1.1rem;">${c.score} / 6</strong>
+                <strong style="color:var(--clover-dark);font-size:1.1rem;">${c.score} / 6</strong>
               </div>
             `}
           </div>
           <details style="margin-top:8px;">
-            <summary style="cursor:pointer;font-size:0.8rem;color:var(--clover);font-weight:700;">View solution board</summary>
+            <summary style="cursor:pointer;font-size:0.8rem;color:var(--clover-dark);font-weight:700;">View solution board</summary>
             <div class="clover-board compact" style="margin-top:10px;">
               ${solLeaf('n', 'North')}${solLeaf('w', '◀ West')}
               <div class="clover-mat">${solSlot('nw')}${solSlot('ne')}${solSlot('sw')}${solSlot('se')}</div>
@@ -1517,6 +1699,19 @@
       `;
     }).join('');
 
+    const stats = state.session_stats;
+    const sessionHtml = stats && stats.rounds_played >= 2 ? `
+      <div style="margin:14px 0;">
+        <h4 style="font-size:0.82rem;text-transform:uppercase;color:var(--muted);margin-bottom:6px;">Session Highlights</h4>
+        <div class="session-bar">
+          <div class="session-stat"><strong>${stats.rounds_played}</strong><span>Rounds</span></div>
+          <div class="session-stat"><strong>${stats.best_percent}%</strong><span>Best %</span></div>
+          <div class="session-stat"><strong>${stats.best_score}</strong><span>High Score</span></div>
+          <div class="session-stat"><strong>${stats.total_perfect_clovers}</strong><span>Perfect 6/6s</span></div>
+        </div>
+      </div>
+    ` : '';
+
     const heroHtml = isComp
       ? `<div class="rank-hero">
            <div class="rank-emoji">🏆</div>
@@ -1526,7 +1721,7 @@
                <div class="clover-summary-row" style="margin-bottom:6px;padding:8px 12px;">
                  <div class="clover-summary-head">
                    <span><strong>#${i + 1}</strong> ${escapeHtml(p.name)}${p.id === MY_ID ? ' (you)' : ''}</span>
-                   <strong style="color:var(--clover);">${p.score} pts</strong>
+                   <strong style="color:var(--clover-dark);">${p.score} pts</strong>
                  </div>
                </div>
              `).join('')}
@@ -1543,6 +1738,7 @@
     document.getElementById('mainArea').innerHTML = `
       <div class="section-box">
         ${heroHtml}
+        ${sessionHtml}
 
         <h3 style="margin-bottom:10px;">Clover Breakdown</h3>
         ${cloverRows}
@@ -1566,11 +1762,20 @@
     if (btn) { btn.disabled = true; btn.textContent = 'Resetting…'; }
     const d = await apiPost(`/api/${ROOM_CODE}/play-again/`, {});
     if (d.success) {
+      navigating = true;
+      if (pollTimer) clearInterval(pollTimer);
       window.location.href = `/room/${ROOM_CODE}/lobby/`;
     } else {
       alert(d.error || 'Could not start a new round.');
       if (btn) { btn.disabled = false; btn.textContent = '🔄 Play Again (Same Room)'; }
     }
+  }
+
+  async function transferHost(id, name) {
+    if (!confirm(`Transfer host crown to ${name}?`)) return;
+    const d = await apiPost(`/api/${ROOM_CODE}/transfer-host/${id}/`, {});
+    if (d.success) poll(true);
+    else alert(d.error || 'Could not transfer host.');
   }
 
   async function kickPlayer(id, name) {

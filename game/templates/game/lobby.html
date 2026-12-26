@@ -9,23 +9,37 @@
   <h2 style="color:var(--clover-dark);font-size:1.6rem;margin-bottom:6px;">
     Lobby {% if room.round_number > 1 %}· Round {{ room.round_number }}{% endif %}
   </h2>
-  <p style="color:var(--muted);margin-bottom:16px;">Share the room code or invite link with your friends.</p>
+  <p style="color:var(--muted);margin-bottom:16px;">Share the room code, invite link, or scan the QR code to join.</p>
 
   <div class="share-box">
-    <div>
+    <div style="flex:1;min-width:210px;">
       <div style="font-size:0.76rem;color:var(--muted);font-weight:700;text-transform:uppercase;">Room Code</div>
       <div class="code-big">{{ room.code }}</div>
+      <div class="share-buttons">
+        <button type="button" id="copyCodeBtn" class="btn btn-outline btn-sm" onclick="copyText('{{ room.code }}', 'copyCodeBtn', '📋 Copy Code')">📋 Copy Code</button>
+        <button type="button" id="copyLinkBtn" class="btn btn-green btn-sm" onclick="copyInviteLink()">🔗 Invite Link</button>
+        <button type="button" id="copyMyRejoinBtn" class="btn btn-ghost btn-sm" onclick="copyMyRejoinLink()">🔑 My Rejoin</button>
+      </div>
     </div>
-    <div class="share-buttons">
-      <button type="button" id="copyCodeBtn" class="btn btn-outline btn-sm" onclick="copyText('{{ room.code }}', 'copyCodeBtn', '📋 Copy Code')">📋 Copy Code</button>
-      <button type="button" id="copyLinkBtn" class="btn btn-green btn-sm" onclick="copyInviteLink()">🔗 Copy Invite Link</button>
-      <button type="button" id="copyMyRejoinBtn" class="btn btn-ghost btn-sm" onclick="copyMyRejoinLink()">🔑 My Rejoin Link</button>
+    <div class="qr-box" aria-label="Invite QR Code">
+      {{ qr_svg|safe }}
+      <span class="qr-caption">Scan to join</span>
     </div>
   </div>
+
+  <div id="sessionStatsCard"></div>
 
   <div class="section-box">
     <h3 style="margin-bottom:8px;">Game Settings</h3>
     <div id="settingsContainer"></div>
+    <div id="customWordsBox" style="display:none;margin-top:12px;">
+      <div class="setting-label">Custom Words (comma, space, or newline separated — min 16 unique)</div>
+      <textarea id="customWordsInput" class="custom-words-area" placeholder="PIRATE, PIANO, CACTUS, LASER, ...">{{ room.custom_words|join:", " }}</textarea>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;gap:8px;">
+        <span id="customWordsCount" style="font-size:0.8rem;color:var(--muted);">0 words</span>
+        <button type="button" id="saveCustomWordsBtn" class="btn btn-green btn-sm">Apply Custom Pack</button>
+      </div>
+    </div>
   </div>
 
   <div class="player-list-card">
@@ -33,11 +47,14 @@
     <div id="playerItems"></div>
   </div>
 
-  <button id="startBtn" class="btn btn-green" style="width:100%;padding:14px;font-size:1.05rem;" onclick="startGame()">
-    🍀 Start Game
-  </button>
+  <div style="display:flex;gap:10px;flex-wrap:wrap;">
+    <button id="startBtn" class="btn btn-green" style="flex:1;padding:14px;font-size:1.05rem;" onclick="startGame()">
+      🍀 Start Game
+    </button>
+    <button type="button" id="leaveRoomBtn" class="btn btn-ghost" onclick="leaveRoom()">🚪 Leave</button>
+  </div>
   <p style="text-align:center;color:var(--muted);font-size:0.84rem;margin-top:8px;">
-    2–6 players recommended · Solo practice supported
+    2–6 players recommended · Solo + AI CloverBot supported
   </p>
 </div>
 {% endblock %}
@@ -51,8 +68,13 @@ let myRejoinToken = "{{ player.rejoin_token }}";
 let currentDecoyCount = {{ room.decoy_count }};
 let currentGameMode = "{{ room.game_mode }}";
 let currentTimerSeconds = {{ room.writing_timer_seconds }};
+let currentWordPack = "{{ room.word_pack }}";
+let currentCustomCount = {{ room.custom_words|length }};
+let currentAiClovers = {{ room.ai_clover_count }};
 let lastSnapshotKey = '';
 let lastEtag = null;
+let lobbyPollTimer = null;
+let navigating = false;
 
 function escapeHtml(str) {
   if (!str) return '';
@@ -86,30 +108,61 @@ async function copyText(text, btnId, resetLabel) {
 
 function copyInviteLink() {
   const url = `${window.location.origin}/?code=${ROOM_CODE}`;
-  copyText(url, 'copyLinkBtn', '🔗 Copy Invite Link');
+  copyText(url, 'copyLinkBtn', '🔗 Invite Link');
 }
 
 function copyMyRejoinLink() {
   if (!myRejoinToken) return;
   const url = `${window.location.origin}/room/${ROOM_CODE}/rejoin/${myRejoinToken}/`;
-  copyText(url, 'copyMyRejoinBtn', '🔑 My Rejoin Link');
+  copyText(url, 'copyMyRejoinBtn', '🔑 My Rejoin');
+}
+
+function renderSessionStats(stats) {
+  const box = document.getElementById('sessionStatsCard');
+  if (!stats || !stats.rounds_played) {
+    box.innerHTML = '';
+    return;
+  }
+  box.innerHTML = `
+    <div class="section-box">
+      <h3 style="margin-bottom:4px;">Session Highlights</h3>
+      <div class="session-bar">
+        <div class="session-stat"><strong>${stats.rounds_played}</strong><span>Rounds Played</span></div>
+        <div class="session-stat"><strong>${stats.best_percent}%</strong><span>Best Round</span></div>
+        <div class="session-stat"><strong>${stats.best_score}</strong><span>High Score</span></div>
+        <div class="session-stat"><strong>${stats.total_perfect_clovers}</strong><span>Perfect 6/6s</span></div>
+      </div>
+    </div>
+  `;
 }
 
 function renderSettings() {
   const modeOpts = [
-    { val: 'coop', title: 'Official Co-op', sub: 'Shared board · 2 attempts' },
+    { val: 'coop', title: 'Official Co-op', sub: 'Shared board · 2 tries' },
     { val: 'competitive', title: 'Competitive', sub: 'Individual guesses' },
   ];
   const decoyOpts = [
     { val: 0, title: '0 Decoys', sub: 'Easy (4 cards)' },
-    { val: 1, title: '1 Decoy', sub: 'Official Standard' },
-    { val: 2, title: '2 Decoys', sub: 'Expert (6 cards)' },
+    { val: 1, title: '1 Decoy', sub: 'Standard' },
+    { val: 2, title: '2 Decoys', sub: 'Hard (6 cards)' },
   ];
   const timerOpts = [
     { val: 0, title: 'No Timer', sub: 'Relaxed' },
     { val: 120, title: '2 Min', sub: 'Brisk' },
     { val: 180, title: '3 Min', sub: 'Balanced' },
     { val: 300, title: '5 Min', sub: 'Casual' },
+  ];
+  const packOpts = [
+    { val: 'classic', title: 'Classic', sub: '220 cards' },
+    { val: 'pop_culture', title: 'Pop Culture', sub: '40 cards' },
+    { val: 'food_travel', title: 'Food & Travel', sub: '40 cards' },
+    { val: 'family', title: 'Family', sub: '40 cards' },
+    { val: 'custom', title: 'Custom', sub: `${currentCustomCount} words` },
+  ];
+  const aiOpts = [
+    { val: 0, title: '0 Bots', sub: 'Humans only' },
+    { val: 1, title: '+1 Bot', sub: 'Extra puzzle' },
+    { val: 2, title: '+2 Bots', sub: '2 extra puzzles' },
   ];
 
   const renderRow = (label, opts, currentVal, field) => `
@@ -132,18 +185,52 @@ function renderSettings() {
 
   document.getElementById('settingsContainer').innerHTML =
     renderRow('Mode', modeOpts, currentGameMode, 'game_mode') +
+    renderRow('Word Pack', packOpts, currentWordPack, 'word_pack') +
     renderRow('Decoy Cards', decoyOpts, currentDecoyCount, 'decoy_count') +
+    renderRow('AI CloverBot Clovers', aiOpts, currentAiClovers, 'ai_clover_count') +
     renderRow('Writing Timer', timerOpts, currentTimerSeconds, 'writing_timer_seconds');
+
+  const cwBox = document.getElementById('customWordsBox');
+  cwBox.style.display = (isHost && currentWordPack === 'custom') ? 'block' : 'none';
 
   document.querySelectorAll('[data-setting-field]').forEach(btn => {
     btn.addEventListener('click', () => {
       const field = btn.dataset.settingField;
       const raw = btn.dataset.settingVal;
-      const val = field === 'game_mode' ? raw : Number(raw);
+      if (field === 'word_pack' && raw === 'custom') {
+        cwBox.style.display = 'block';
+        const tokens = parseCustomInput();
+        if (tokens.length < 16) {
+          document.getElementById('customWordsInput').focus();
+          return;
+        }
+        updateSetting({ word_pack: 'custom', custom_words: tokens });
+        return;
+      }
+      const val = (field === 'game_mode' || field === 'word_pack') ? raw : Number(raw);
       updateSetting({ [field]: val });
     });
   });
 }
+
+function parseCustomInput() {
+  const raw = document.getElementById('customWordsInput')?.value || '';
+  const tokens = raw.split(/[\s,;]+/).map(s => s.trim().toUpperCase()).filter(Boolean);
+  return [...new Set(tokens)];
+}
+
+document.getElementById('customWordsInput')?.addEventListener('input', () => {
+  const count = parseCustomInput().length;
+  document.getElementById('customWordsCount').textContent = `${count} unique words (min 16)`;
+});
+document.getElementById('saveCustomWordsBtn')?.addEventListener('click', () => {
+  const tokens = parseCustomInput();
+  if (tokens.length < 16) {
+    alert('Please enter at least 16 unique single words.');
+    return;
+  }
+  updateSetting({ word_pack: 'custom', custom_words: tokens });
+});
 
 async function updateSetting(payload) {
   try {
@@ -157,6 +244,9 @@ async function updateSetting(payload) {
       currentDecoyCount = d.decoy_count;
       currentGameMode = d.game_mode;
       currentTimerSeconds = d.writing_timer_seconds;
+      currentWordPack = d.word_pack;
+      currentCustomCount = d.custom_word_count || 0;
+      currentAiClovers = d.ai_clover_count || 0;
       lastEtag = null;
       renderSettings();
     } else {
@@ -178,6 +268,8 @@ async function startGame() {
     });
     const d = await r.json();
     if (d.success) {
+      navigating = true;
+      if (lobbyPollTimer) clearInterval(lobbyPollTimer);
       window.location.href = `/room/${ROOM_CODE}/game/`;
       return;
     }
@@ -189,14 +281,24 @@ async function startGame() {
   btn.textContent = '🍀 Start Game';
 }
 
+async function leaveRoom() {
+  if (!confirm('Leave this room?')) return;
+  await fetch(`/api/${ROOM_CODE}/leave/`, {
+    method: 'POST',
+    headers: { 'X-CSRFToken': CSRF_TOKEN },
+  });
+  window.location.href = '/';
+}
+
 function renderPlayers(players) {
   document.getElementById('playerCount').textContent = players.length;
   document.getElementById('playerItems').innerHTML = players.map(p => {
     const name = p.name || 'Unknown';
     const avatarLetter = escapeHtml(name[0].toUpperCase());
     const isMe = p.id === MY_ID;
-    const canKick = isHost && !isMe;
-    const canShareRejoin = isHost && !isMe && p.rejoin_token;
+    const canKick = isHost && !isMe && !p.is_bot;
+    const canTransfer = isHost && !isMe && !p.is_bot;
+    const canShareRejoin = isHost && !isMe && !p.is_bot && p.rejoin_token;
     return `
       <div class="player-item">
         <div class="player-avatar">${avatarLetter}</div>
@@ -204,6 +306,7 @@ function renderPlayers(players) {
         ${p.is_host ? '<span class="badge">HOST</span>' : ''}
         ${isMe ? '<span class="badge you">YOU</span>' : ''}
         <div style="margin-left:auto;display:flex;align-items:center;gap:4px;">
+          ${canTransfer ? `<button type="button" class="icon-mini-btn" data-transfer-id="${p.id}" data-transfer-name="${escapeHtml(name)}" title="Make ${escapeHtml(name)} host">👑</button>` : ''}
           ${canShareRejoin ? `<button type="button" class="icon-mini-btn" data-rejoin-token="${escapeHtml(p.rejoin_token)}" title="Copy rejoin link for ${escapeHtml(name)}">🔗</button>` : ''}
           ${canKick ? `<button type="button" class="kick-btn" data-kick-id="${p.id}" data-kick-name="${escapeHtml(name)}">✕</button>` : ''}
         </div>
@@ -211,6 +314,9 @@ function renderPlayers(players) {
     `;
   }).join('');
 
+  document.querySelectorAll('[data-transfer-id]').forEach(btn => {
+    btn.addEventListener('click', () => transferHost(Number(btn.dataset.transferId), btn.dataset.transferName));
+  });
   document.querySelectorAll('[data-rejoin-token]').forEach(btn => {
     btn.addEventListener('click', () => {
       const url = `${window.location.origin}/room/${ROOM_CODE}/rejoin/${btn.dataset.rejoinToken}/`;
@@ -221,6 +327,19 @@ function renderPlayers(players) {
     btn.addEventListener('click', () => kickPlayer(Number(btn.dataset.kickId), btn.dataset.kickName));
   });
   document.getElementById('startBtn').disabled = players.length < 1;
+}
+
+async function transferHost(id, name) {
+  if (!confirm(`Transfer host crown to ${name}?`)) return;
+  const r = await fetch(`/api/${ROOM_CODE}/transfer-host/${id}/`, {
+    method: 'POST',
+    headers: { 'X-CSRFToken': CSRF_TOKEN },
+  });
+  const d = await r.json();
+  if (d.success) {
+    lastEtag = null;
+    poll();
+  } else alert(d.error || 'Could not transfer host.');
 }
 
 async function kickPlayer(id, name) {
@@ -241,12 +360,16 @@ async function kickPlayer(id, name) {
 }
 
 async function poll() {
+  if (navigating) return;
   try {
     const headers = {};
     if (lastEtag) headers['If-None-Match'] = lastEtag;
     const r = await fetch(`/api/${ROOM_CODE}/state/`, { headers });
+    if (navigating) return;
     if (r.status === 304) return;
     if (r.status === 403 || r.status === 404) {
+      navigating = true;
+      if (lobbyPollTimer) clearInterval(lobbyPollTimer);
       window.location.href = '/';
       return;
     }
@@ -256,6 +379,8 @@ async function poll() {
     if (etag) lastEtag = etag;
     const d = await r.json();
     if (d.phase && d.phase !== 'lobby') {
+      navigating = true;
+      if (lobbyPollTimer) clearInterval(lobbyPollTimer);
       window.location.href = `/room/${ROOM_CODE}/game/`;
       return;
     }
@@ -264,26 +389,32 @@ async function poll() {
     if (typeof d.decoy_count === 'number') currentDecoyCount = d.decoy_count;
     if (d.game_mode) currentGameMode = d.game_mode;
     if (typeof d.writing_timer_seconds === 'number') currentTimerSeconds = d.writing_timer_seconds;
+    if (d.word_pack) currentWordPack = d.word_pack;
+    if (typeof d.custom_word_count === 'number') currentCustomCount = d.custom_word_count;
+    if (typeof d.ai_clover_count === 'number') currentAiClovers = d.ai_clover_count;
 
     const key = JSON.stringify({
       isHost,
       decoy: currentDecoyCount,
       mode: currentGameMode,
       timer: currentTimerSeconds,
+      pack: currentWordPack,
+      customCount: currentCustomCount,
+      ai: currentAiClovers,
+      stats: d.session_stats,
       players: (d.players || []).map(p => [p.id, p.name, p.is_host, p.rejoin_token || '']),
     });
     if (key !== lastSnapshotKey) {
       lastSnapshotKey = key;
+      renderSessionStats(d.session_stats);
       renderSettings();
       renderPlayers(d.players || []);
     }
-  } catch {
-    // Retry on next poll
-  }
+  } catch {}
 }
 
 renderSettings();
 poll();
-setInterval(poll, 2000);
+lobbyPollTimer = setInterval(poll, 2000);
 </script>
 {% endblock %}
