@@ -75,6 +75,8 @@ class Room(models.Model):
     ai_clover_count = models.IntegerField(default=0)
     used_bot_puzzles = models.JSONField(default=list)
     session_history = models.JSONField(default=list)
+    recent_reactions = models.JSONField(default=list)
+    reaction_seq = models.IntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
 
     def clean(self):
@@ -146,3 +148,27 @@ class Guess(models.Model):
 
     def __str__(self):
         return f"Guess by {self.guesser.name} for {self.clover.player.name} (score={self.score})"
+
+
+class DailyResult(models.Model):
+    """Anonymous daily challenge result for community score distributions."""
+    date = models.DateField(db_index=True)
+    score = models.IntegerField()
+    attempts = models.IntegerField(default=1)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [models.Index(fields=['date', 'score'])]
+
+    def __str__(self):
+        return f"DailyResult({self.date}: {self.score}/6 in {self.attempts})"
+
+
+class RateLimitBucket(models.Model):
+    """Fixed-window per-IP rate-limit counter shared across serverless containers."""
+    key = models.CharField(max_length=128, unique=True)
+    count = models.IntegerField(default=0)
+    expires_at = models.DateTimeField(db_index=True)
+
+    def __str__(self):
+        return f"RateLimitBucket({self.key}={self.count})"

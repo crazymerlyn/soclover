@@ -4,19 +4,28 @@
   const root = document.getElementById('gameRoot');
   if (!root) return;
 
+  const {
+    POSITIONS,
+    getCsrfToken,
+    escapeHtml,
+    copyToClipboard,
+    getRotation,
+    cardWord,
+    getCardByIdx,
+    derivedEdge,
+    cloneBoard,
+    clueConflictsWithCards,
+    launchConfetti,
+    renderCardFace,
+    attachTouchDnD,
+    spawnFloatingReaction,
+    renderReactionBarHtml,
+  } = window.SoCloverUI;
+
   const ROOM_CODE = root.dataset.roomCode;
   const MY_ID = Number(root.dataset.myId);
   let isHost = root.dataset.isHost === 'true';
   let myRejoinToken = root.dataset.rejoinToken || '';
-
-  const POSITIONS = ['nw', 'ne', 'sw', 'se'];
-  const DIR_INDEX = { n: 0, e: 1, s: 2, w: 3 };
-  const ACTIVE_DIRS_BY_POS = {
-    nw: new Set(['n', 'w']),
-    ne: new Set(['n', 'e']),
-    sw: new Set(['s', 'w']),
-    se: new Set(['s', 'e']),
-  };
 
   let lastState = null;
   let lastEtag = null;
@@ -43,47 +52,12 @@
   let pendingOpsCount = 0;
   let opQueue = Promise.resolve();
   let dragPayload = null;
-  let touchDrag = null;
   let lastSpinEffect = null;
   let pulsedPositions = new Set();
   let confettiShownKey = '';
   let timerPlayedForDeadline = null;
   let timerInterval = null;
-
-  function getCsrfToken() {
-    if (typeof CSRF_TOKEN === 'string' && CSRF_TOKEN) return CSRF_TOKEN;
-    const match = document.cookie.match('(^|;) ?csrftoken=([^;]*)');
-    return match ? match[2] : '';
-  }
-
-  function escapeHtml(str) {
-    if (str === null || str === undefined) return '';
-    return String(str)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#039;');
-  }
-
-  async function copyToClipboard(text, btn, resetLabel) {
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.position = 'fixed';
-      ta.style.left = '-9999px';
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
-    }
-    if (btn) {
-      btn.textContent = '✅ Copied!';
-      setTimeout(() => { btn.textContent = resetLabel; }, 2000);
-    }
-  }
+  let lastSeenReactionId = null;
 
   document.getElementById('copyMyRejoinBtn')?.addEventListener('click', e => {
     if (!myRejoinToken) return;
@@ -115,114 +89,40 @@
     return data;
   }
 
-  // ─────────── Rotation & Word Helpers ─────────────────────────────────────
-  function getRotation(entry) {
-    if (!entry) return 0;
-    if (entry.rotation !== undefined && entry.rotation !== null) {
-      return ((Number(entry.rotation) % 4) + 4) % 4;
-    }
-    return entry.flipped ? 2 : 0;
-  }
-
-  function cardWord(cardEntry, direction, rotation) {
-    if (!cardEntry || !Array.isArray(cardEntry.words)) return '?';
-    const idx = ((DIR_INDEX[direction] - rotation) % 4 + 4) % 4;
-    return cardEntry.words[idx];
-  }
-
-  function getCardByIdx(cards, idx) {
-    return (cards || []).find(c => c.idx === idx) || null;
-  }
-
-  function derivedEdge(cards, board, pos1, dir1, pos2, dir2) {
-    const s1 = board[pos1];
-    const s2 = board[pos2];
-    const w1 = s1 ? cardWord(getCardByIdx(cards, s1.idx), dir1, getRotation(s1)) : '?';
-    const w2 = s2 ? cardWord(getCardByIdx(cards, s2.idx), dir2, getRotation(s2)) : '?';
-    return [w1, w2];
-  }
-
-  function cloneBoard(board) {
-    const out = {};
-    for (const pos of POSITIONS) {
-      const s = board && board[pos];
-      out[pos] = s ? { ...s } : null;
-    }
-    return out;
-  }
-
   function pushUndo(board) {
     undoStack.push(cloneBoard(board));
     if (undoStack.length > 20) undoStack.shift();
   }
 
-  function normalizeStem(word) {
-    const clean = String(word || '').trim().toUpperCase().replace(/[^A-Z]/g, '');
-    if (clean.length <= 3) return clean;
-    if (clean.endsWith('IES') && clean.length > 4) return clean.slice(0, -3) + 'Y';
-    if (/(CHES|SHES|XES|ZES|SES|OES)$/.test(clean) && clean.length >= 5) return clean.slice(0, -2);
-    if (clean.endsWith('S') && !clean.endsWith('SS') && clean.length > 4) return clean.slice(0, -1);
-    if (clean.endsWith('ING') && clean.length > 6) return clean.slice(0, -3);
-    if (clean.endsWith('ED') && clean.length > 5) return clean.slice(0, -2);
-    return clean;
-  }
-
-  function clueConflictsWithCards(clue, cardWordsList) {
-    const raw = String(clue || '').trim().toUpperCase();
-    const alpha = raw.replace(/[^A-Z]/g, '');
-    const cStem = normalizeStem(raw);
-    for (const cw of cardWordsList) {
-      const cwUpper = String(cw).trim().toUpperCase();
-      const cwAlpha = cwUpper.replace(/[^A-Z]/g, '');
-      if (raw === cwUpper || (alpha && alpha === cwAlpha)) return cwUpper;
-      const cwStem = normalizeStem(cwUpper);
-      if (cStem.length >= 4 && cwStem.length >= 4 && cStem === cwStem) return cwUpper;
+  function processIncomingReactions(state) {
+    const reactions = state.recent_reactions || [];
+    if (lastSeenReactionId === null) {
+      lastSeenReactionId = reactions.reduce((m, rx) => Math.max(m, rx.id || 0), 0);
+      return;
     }
-    return null;
-  }
-
-  function launchConfetti() {
-    const existing = document.querySelector('.confetti-layer');
-    if (existing) existing.remove();
-    const layer = document.createElement('div');
-    layer.className = 'confetti-layer';
-    const colors = ['#1f6f3e', '#22c55e', '#f59e0b', '#3b82f6', '#ef4444', '#a855f7'];
-    for (let i = 0; i < 48; i++) {
-      const piece = document.createElement('div');
-      piece.className = 'confetti-piece';
-      piece.style.left = `${(i * 2.1 + (i % 5) * 1.7) % 100}%`;
-      piece.style.background = colors[i % colors.length];
-      piece.style.animationDelay = `${(i % 10) * 0.06}s`;
-      layer.appendChild(piece);
+    for (const rx of reactions) {
+      if ((rx.id || 0) > lastSeenReactionId) {
+        lastSeenReactionId = rx.id;
+        spawnFloatingReaction(rx.emoji, rx.by);
+      }
     }
-    document.body.appendChild(layer);
-    setTimeout(() => layer.remove(), 3200);
   }
 
-  function renderCardFace(words, rotation, opts = {}) {
-    const pos = opts.pos || null;
-    const activeSet = pos ? ACTIVE_DIRS_BY_POS[pos] : null;
-    const rot = rotation || 0;
-    const wordHtml = ['n', 'e', 's', 'w'].map(dir => {
-      const w = cardWord({ words }, dir, rot);
-      const activeCls = activeSet && activeSet.has(dir) ? 'cw-active' : '';
-      return `<div class="cw cw-${dir} ${activeCls}" title="${escapeHtml(w)}">${escapeHtml(w)}</div>`;
-    }).join('');
-
-    const classes = ['clover-card'];
-    if (opts.locked) classes.push('is-locked');
-    else if (opts.wrong) classes.push('is-wrong');
-    if (opts.interactive) classes.push('interactive');
-    if (opts.slotSelected) classes.push('slot-selected');
-    if (opts.spinClass) classes.push(opts.spinClass);
-    if (opts.pulse) classes.push('slot-pulse');
-    if (opts.extraClass) classes.push(opts.extraClass);
-
-    const centerInner = opts.centerHtml || '<div class="card-hole"></div>';
-    return `<div class="${classes.join(' ')}" ${opts.attrs || ''}>
-      ${wordHtml}
-      <div class="card-center">${centerInner}</div>
-    </div>`;
+  function wireReactionButtons(container = document) {
+    container.querySelectorAll('[data-react]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const emoji = btn.dataset.react;
+        btn.disabled = true;
+        const d = await apiPost(`/api/${ROOM_CODE}/react/`, { emoji });
+        btn.disabled = false;
+        if (d.success) {
+          lastEtag = null;
+          poll(true);
+        } else if (d.error) {
+          alert(d.error);
+        }
+      });
+    });
   }
 
   // ─────────── Polling with ETag / 304 ─────────────────────────────────────
@@ -321,6 +221,7 @@
     const decoyText = state.decoy_count === 0 ? '0 decoys' : (state.decoy_count === 1 ? '1 decoy' : `${state.decoy_count} decoys`);
     document.getElementById('roundMeta').textContent = `Round ${state.round_number || 1} · ${modeTag} · ${decoyText}`;
 
+    processIncomingReactions(state);
     updateTimerDisplay(state);
     renderPlayerList(state);
     renderActivityBox(state);
@@ -371,12 +272,16 @@
       const scoreBadge = isComp
         ? (p.is_bot ? '' : `<span style="margin-left:4px;font-size:0.75rem;color:var(--clover-dark);font-weight:800;">${p.score}pt</span>`)
         : (p.clover_resolved ? `<span style="margin-left:4px;font-size:0.75rem;color:var(--clover-dark);font-weight:800;">${p.clover_score}/6</span>` : '');
+      const presenceDot = `<span class="presence-dot ${p.is_online !== false ? 'online' : 'idle'}" title="${p.is_online !== false ? 'Online' : 'Idle'}"></span>`;
+      const idleBadge = (p.is_online === false && !p.is_bot) ? '<span class="player-idle">idle</span>' : '';
 
       return `<div class="player-row">
         <span class="sp-dot ${dotCls}"></span>
+        ${presenceDot}
         <span style="font-weight:${isMe ? '700' : '500'};">
           ${escapeHtml(p.name)}${isMe ? ' (you)' : ''}${p.is_host ? ' 👑' : ''}${p.is_visitor ? ' 👁' : ''}${p.id === activeOwnerId ? ' 🍀' : ''}
         </span>
+        ${idleBadge}
         ${scoreBadge}
         <div style="margin-left:auto;display:flex;align-items:center;gap:2px;">
           ${canTransfer ? `<button type="button" class="icon-mini-btn" data-transfer-id="${p.id}" data-transfer-name="${escapeHtml(p.name)}" title="Make ${escapeHtml(p.name)} host">👑</button>` : ''}
@@ -700,8 +605,10 @@
         <p style="color:var(--muted);margin-top:6px;">
           Waiting for the remaining players (${g.submitted_count} / ${g.total_guessers} done)…
         </p>
+        <div style="margin-top:14px;">${renderReactionBarHtml()}</div>
       </div>
     `;
+    wireReactionButtons();
   }
 
   function renderSpectatorView(g, isComp) {
@@ -732,10 +639,11 @@
       const card = getCardByIdx(cards, slot.idx);
       const centerHtml = slot.locked
         ? `<span class="lock-pill">✓ Locked</span>`
-        : `${slot.by ? `<span class="by-tag">${escapeHtml(slot.by)}</span>` : '<div class="card-hole"></div>'}`;
+        : `${slot.pinned ? `<span class="pin-pill">📌</span>` : ''}${slot.by ? `<span class="by-tag">${escapeHtml(slot.by)}</span>` : '<div class="card-hole"></div>'}`;
       return `<div class="board-slot" data-slot="${pos}">${renderCardFace(card ? card.words : ['?', '?', '?', '?'], getRotation(slot), {
         pos,
         locked: slot.locked,
+        pinned: slot.pinned,
         pulse: pulsedPositions.has(pos),
         centerHtml,
       })}</div>`;
@@ -815,7 +723,9 @@
     const board = isComp ? compDraftBoard : localDraftBoard;
     const placedIds = new Set(POSITIONS.map(p => board[p]?.idx).filter(x => x !== undefined));
     const allFilled = POSITIONS.every(p => Boolean(board[p]));
-    const hasUnlocked = POSITIONS.some(p => board[p] && !board[p].locked);
+    const unlockedSlots = POSITIONS.filter(p => board[p] && !board[p].locked);
+    const hasUnlocked = unlockedSlots.length > 0;
+    const hasUnpinnedUnlocked = unlockedSlots.some(p => !board[p].pinned);
 
     const readyVoters = g.ready_voters || [];
     const eligibleCount = g.eligible_guesser_count || 1;
@@ -857,6 +767,7 @@
         : `<div class="card-actions">
              <button type="button" class="mini-btn" data-rot="${pos}" data-delta="-1" title="Rotate 90° CCW">↺</button>
              <button type="button" class="mini-btn" data-rot="${pos}" data-delta="1" title="Rotate 90° CW (R)">↻</button>
+             <button type="button" class="mini-btn ${slot.pinned ? 'pin-active' : ''}" data-pin="${pos}" title="${slot.pinned ? 'Unpin card' : 'Pin card while brainstorming'}">📌</button>
              <button type="button" class="mini-btn danger" data-remove="${pos}" title="Remove to pool">✕</button>
            </div>
            ${!isComp && slot.by ? `<span class="by-tag">${escapeHtml(slot.by)}</span>` : ''}`;
@@ -865,6 +776,7 @@
         ${renderCardFace(card ? card.words : ['?', '?', '?', '?'], getRotation(slot), {
           pos,
           locked: slot.locked,
+          pinned: slot.pinned,
           interactive: !slot.locked,
           slotSelected: isSelSlot,
           spinClass: spinCls,
@@ -909,7 +821,7 @@
         ${attemptFeedback ? `<div class="msg-error" style="background:var(--clue-bg);border-color:var(--clue-border);color:var(--clue-ink);">${escapeHtml(attemptFeedback)}</div>` : ''}
 
         <p style="font-size:0.84rem;color:var(--muted);margin-bottom:8px;">
-          Click a clue to spotlight its edge. Pre-rotate cards in the pool (<code>↻</code>) or use <code>1-6</code>, Arrows, <code>R</code>, <code>Ctrl+Z</code>.
+          Click a clue to spotlight its edge. Pin candidates with 📌, pre-rotate cards in the pool (<code>↻</code>), or use <code>1-6</code>, Arrows, <code>R</code>, <code>Ctrl+Z</code>.
         </p>
 
         <div class="card-pool" id="cardPool">
@@ -942,21 +854,30 @@
 
         <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap;margin-top:14px;">
           <button type="button" id="undoBtn" class="btn btn-ghost btn-sm" ${undoStack.length ? '' : 'disabled'}>↶ Undo</button>
-          <button type="button" id="clearBoardBtn" class="btn btn-ghost btn-sm" ${hasUnlocked ? '' : 'disabled'}>Clear Unlocked</button>
+          <button type="button" id="clearBoardBtn" class="btn btn-ghost btn-sm" ${hasUnlocked ? '' : 'disabled'}>${hasUnlocked && !hasUnpinnedUnlocked ? 'Clear Pinned' : 'Clear Unlocked'}</button>
           ${submitControlsHtml}
+        </div>
+        <div style="display:flex;justify-content:center;margin-top:10px;">
+          ${renderReactionBarHtml()}
         </div>
       </div>
     `;
 
     lastSpinEffect = null;
     pulsedPositions = new Set();
-    wireGuesserEvents(g, isComp, useConsensus);
+    wireGuesserEvents(g, isComp, useConsensus, !hasUnpinnedUnlocked);
+    wireReactionButtons();
   }
 
-  function wireGuesserEvents(g, isComp, useConsensus) {
+  function wireGuesserEvents(g, isComp, useConsensus, clearIncludesPinned) {
     const board = isComp ? compDraftBoard : localDraftBoard;
+    const touchHandlers = {
+      canDropOnSlot: targetPos => !board[targetPos]?.locked,
+      onPlace: (pos, idx) => placeCard(pos, idx, g, isComp),
+      onSwap: (fromPos, toPos) => swapCards(fromPos, toPos, g, isComp),
+      onRemove: pos => removeCard(pos, g, isComp),
+    };
 
-    // Clue Spotlight click
     document.querySelectorAll('[data-focus-leaf]').forEach(el => {
       const edge = el.dataset.focusLeaf;
       el.addEventListener('click', () => {
@@ -970,7 +891,6 @@
       });
     });
 
-    // Pool card rotate button
     document.querySelectorAll('[data-pool-rot]').forEach(btn => {
       btn.addEventListener('click', e => {
         e.stopPropagation();
@@ -981,7 +901,6 @@
       });
     });
 
-    // Pool card click & drag
     document.querySelectorAll('[data-pool-idx]').forEach(el => {
       const idx = Number(el.dataset.poolIdx);
       if (el.classList.contains('placed')) return;
@@ -995,7 +914,7 @@
         e.dataTransfer.effectAllowed = 'move';
         e.dataTransfer.setData('text/plain', String(idx));
       });
-      attachTouchDnD(el, { type: 'pool', idx }, g, isComp);
+      attachTouchDnD(el, { type: 'pool', idx }, touchHandlers);
     });
 
     const poolEl = document.getElementById('cardPool');
@@ -1073,7 +992,7 @@
           el.classList.remove('drag-over');
           handleDropOnSlot(pos, g, isComp);
         });
-        attachTouchDnD(el, { type: 'slot', pos }, g, isComp);
+        attachTouchDnD(el, { type: 'slot', pos }, touchHandlers);
       }
     });
 
@@ -1081,6 +1000,12 @@
       btn.addEventListener('click', e => {
         e.stopPropagation();
         rotateCard(btn.dataset.rot, Number(btn.dataset.delta), g, isComp);
+      });
+    });
+    document.querySelectorAll('[data-pin]').forEach(btn => {
+      btn.addEventListener('click', e => {
+        e.stopPropagation();
+        pinCard(btn.dataset.pin, g, isComp);
       });
     });
     document.querySelectorAll('[data-remove]').forEach(btn => {
@@ -1091,72 +1016,12 @@
     });
 
     document.getElementById('undoBtn')?.addEventListener('click', () => undoMove(g, isComp));
-    document.getElementById('clearBoardBtn')?.addEventListener('click', () => clearUnlocked(g, isComp));
+    document.getElementById('clearBoardBtn')?.addEventListener('click', () => clearUnlocked(g, isComp, clearIncludesPinned));
     document.getElementById('toggleReadyBtn')?.addEventListener('click', () => toggleReady(g));
     document.getElementById('submitGuessBtn')?.addEventListener('click', () => {
       if (useConsensus && !confirm('Submit the team board right now without waiting for all Ready votes?')) return;
       submitGuess(g, isComp);
     });
-  }
-
-  function attachTouchDnD(el, payload, g, isComp) {
-    el.addEventListener('pointerdown', e => {
-      if (e.pointerType !== 'touch') return;
-      if (e.target.closest('button')) return;
-      touchDrag = {
-        payload,
-        startX: e.clientX,
-        startY: e.clientY,
-        active: false,
-        ghost: null,
-        sourceEl: el,
-      };
-    });
-
-    el.addEventListener('pointermove', e => {
-      if (!touchDrag || touchDrag.sourceEl !== el) return;
-      const dx = e.clientX - touchDrag.startX;
-      const dy = e.clientY - touchDrag.startY;
-      if (!touchDrag.active && Math.hypot(dx, dy) > 10) {
-        touchDrag.active = true;
-        const ghost = el.cloneNode(true);
-        ghost.classList.add('touch-ghost');
-        document.body.appendChild(ghost);
-        touchDrag.ghost = ghost;
-      }
-      if (touchDrag.active && touchDrag.ghost) {
-        e.preventDefault();
-        touchDrag.ghost.style.left = `${e.clientX}px`;
-        touchDrag.ghost.style.top = `${e.clientY}px`;
-      }
-    });
-
-    const cleanupTouch = e => {
-      if (!touchDrag || touchDrag.sourceEl !== el) return;
-      const wasActive = touchDrag.active;
-      const tdPayload = touchDrag.payload;
-      if (touchDrag.ghost) touchDrag.ghost.remove();
-      touchDrag = null;
-      if (!wasActive) return;
-
-      const target = document.elementFromPoint(e.clientX, e.clientY);
-      const slotEl = target?.closest('[data-slot]');
-      if (slotEl) {
-        const targetPos = slotEl.dataset.slot;
-        const board = isComp ? compDraftBoard : localDraftBoard;
-        if (!board[targetPos]?.locked) {
-          if (tdPayload.type === 'pool') placeCard(targetPos, tdPayload.idx, g, isComp);
-          else if (tdPayload.type === 'slot' && tdPayload.pos !== targetPos) swapCards(tdPayload.pos, targetPos, g, isComp);
-        }
-        return;
-      }
-      if (tdPayload.type === 'slot' && target?.closest('#cardPool')) {
-        removeCard(tdPayload.pos, g, isComp);
-      }
-    };
-
-    el.addEventListener('pointerup', cleanupTouch);
-    el.addEventListener('pointercancel', cleanupTouch);
   }
 
   function handleDropOnSlot(targetPos, g, isComp) {
@@ -1212,7 +1077,7 @@
         board[k] = null;
       }
     }
-    board[pos] = { idx, rotation: rot, locked: false, by: 'you' };
+    board[pos] = { idx, rotation: rot, locked: false, pinned: false, by: 'you' };
     selectedCardIdx = null;
     selectedSlotPos = null;
     focusedSlotPos = pos;
@@ -1232,6 +1097,17 @@
     window.SoCloverAudio?.playRotate();
     renderGuesserView(g, isComp);
     if (!isComp) enqueueBoardOp({ action: 'rotate', pos, delta }, g);
+  }
+
+  function pinCard(pos, g, isComp) {
+    const board = isComp ? compDraftBoard : localDraftBoard;
+    const slot = board[pos];
+    if (!slot || slot.locked) return;
+    pushUndo(board);
+    slot.pinned = !slot.pinned;
+    slot.by = 'you';
+    renderGuesserView(g, isComp);
+    if (!isComp) enqueueBoardOp({ action: 'pin', pos }, g);
   }
 
   function removeCard(pos, g, isComp) {
@@ -1259,16 +1135,18 @@
     if (!isComp) enqueueBoardOp({ action: 'swap', from_pos: fromPos, to_pos: toPos }, g);
   }
 
-  function clearUnlocked(g, isComp) {
+  function clearUnlocked(g, isComp, includePinned = false) {
     const board = isComp ? compDraftBoard : localDraftBoard;
     pushUndo(board);
     for (const pos of POSITIONS) {
-      if (board[pos] && !board[pos].locked) board[pos] = null;
+      if (!board[pos] || board[pos].locked) continue;
+      if (board[pos].pinned && !includePinned) continue;
+      board[pos] = null;
     }
     selectedCardIdx = null;
     selectedSlotPos = null;
     renderGuesserView(g, isComp);
-    if (!isComp) enqueueBoardOp({ action: 'clear' }, g);
+    if (!isComp) enqueueBoardOp({ action: 'clear', include_pinned: includePinned }, g);
   }
 
   function undoMove(g, isComp) {
@@ -1364,7 +1242,6 @@
     }
   }
 
-  // Full keyboard navigation
   document.addEventListener('keydown', e => {
     if (!lastState || lastState.phase !== 'guessing') return;
     const g = lastState.guessing;
@@ -1504,8 +1381,9 @@
               ${compRows || '<p class="msg-waiting">No guesses submitted.</p>'}
             </div>
           </div>
+          <div style="display:flex;justify-content:center;margin:10px 0;">${renderReactionBarHtml()}</div>
           ${isHost ? `
-            <div style="text-align:center;margin-top:16px;">
+            <div style="text-align:center;margin-top:10px;">
               <button type="button" id="nextCloverBtn" class="btn btn-gold">
                 ${g.clover_index + 1 < g.total_clovers ? 'Next Clover →' : '🏆 Show Final Standings'}
               </button>
@@ -1513,6 +1391,7 @@
           ` : `<div class="msg-waiting">Waiting for host to continue…</div>`}
         </div>
       `;
+      wireReactionButtons();
       document.getElementById('nextCloverBtn')?.addEventListener('click', nextClover);
       return;
     }
@@ -1593,8 +1472,10 @@
           </div>
         </div>
 
+        <div style="display:flex;justify-content:center;margin:10px 0;">${renderReactionBarHtml()}</div>
+
         ${isHost ? `
-          <div style="text-align:center;margin-top:16px;">
+          <div style="text-align:center;margin-top:10px;">
             <button type="button" id="nextCloverBtn" class="btn btn-gold">
               ${g.clover_index + 1 < g.total_clovers ? 'Next Clover →' : '🏆 Show Final Team Score'}
             </button>
@@ -1603,6 +1484,7 @@
       </div>
     `;
 
+    wireReactionButtons();
     document.getElementById('nextCloverBtn')?.addEventListener('click', nextClover);
   }
 
@@ -1740,6 +1622,8 @@
         ${heroHtml}
         ${sessionHtml}
 
+        <div style="display:flex;justify-content:center;margin-bottom:14px;">${renderReactionBarHtml()}</div>
+
         <h3 style="margin-bottom:10px;">Clover Breakdown</h3>
         ${cloverRows}
 
@@ -1751,6 +1635,7 @@
       </div>
     `;
 
+    wireReactionButtons();
     document.getElementById('copyResultsBtn')?.addEventListener('click', e => {
       copyToClipboard(buildShareSummary(state), e.currentTarget, '📋 Copy Results');
     });

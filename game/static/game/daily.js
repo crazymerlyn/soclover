@@ -1,14 +1,20 @@
 (() => {
   'use strict';
 
-  const POSITIONS = ['nw', 'ne', 'sw', 'se'];
-  const DIR_INDEX = { n: 0, e: 1, s: 2, w: 3 };
-  const ACTIVE_DIRS_BY_POS = {
-    nw: new Set(['n', 'w']),
-    ne: new Set(['n', 'e']),
-    sw: new Set(['s', 'w']),
-    se: new Set(['s', 'e']),
-  };
+  const {
+    POSITIONS,
+    getCsrfToken,
+    escapeHtml,
+    copyToClipboard,
+    getRotation,
+    cardWord,
+    getCardByIdx,
+    derivedEdge,
+    cloneBoard,
+    launchConfetti,
+    renderCardFace,
+    attachTouchDnD,
+  } = window.SoCloverUI;
 
   let puzzle = null;
   let board = { nw: null, ne: null, sw: null, se: null };
@@ -19,6 +25,7 @@
   let score = 0;
   let solution = null;
   let correctPositions = [];
+  let communityStats = null;
   let selectedCardIdx = null;
   let selectedSlotPos = null;
   let hoveredPos = null;
@@ -27,72 +34,10 @@
   let lastSpinEffect = null;
   let feedbackMsg = '';
   let dragPayload = null;
-  let touchDrag = null;
-
-  function getCsrfToken() {
-    if (typeof CSRF_TOKEN === 'string' && CSRF_TOKEN) return CSRF_TOKEN;
-    const match = document.cookie.match('(^|;) ?csrftoken=([^;]*)');
-    return match ? match[2] : '';
-  }
-
-  function escapeHtml(str) {
-    if (str === null || str === undefined) return '';
-    return String(str)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#039;');
-  }
-
-  function getRotation(entry) {
-    if (!entry) return 0;
-    return ((Number(entry.rotation || 0) % 4) + 4) % 4;
-  }
-
-  function cardWord(cardEntry, direction, rotation) {
-    if (!cardEntry || !Array.isArray(cardEntry.words)) return '?';
-    const idx = ((DIR_INDEX[direction] - rotation) % 4 + 4) % 4;
-    return cardEntry.words[idx];
-  }
-
-  function getCardByIdx(idx) {
-    return (puzzle?.cards || []).find(c => c.idx === idx) || null;
-  }
-
-  function derivedEdge(pos1, dir1, pos2, dir2, targetBoard = board) {
-    const s1 = targetBoard[pos1];
-    const s2 = targetBoard[pos2];
-    const w1 = s1 ? cardWord(getCardByIdx(s1.idx), dir1, getRotation(s1)) : '?';
-    const w2 = s2 ? cardWord(getCardByIdx(s2.idx), dir2, getRotation(s2)) : '?';
-    return [w1, w2];
-  }
-
-  function cloneBoard(src) {
-    const out = {};
-    for (const pos of POSITIONS) out[pos] = src?.[pos] ? { ...src[pos] } : null;
-    return out;
-  }
 
   function pushUndo() {
     undoStack.push(cloneBoard(board));
     if (undoStack.length > 20) undoStack.shift();
-  }
-
-  function launchConfetti() {
-    const layer = document.createElement('div');
-    layer.className = 'confetti-layer';
-    const colors = ['#1f6f3e', '#22c55e', '#f59e0b', '#3b82f6', '#ef4444', '#a855f7'];
-    for (let i = 0; i < 48; i++) {
-      const piece = document.createElement('div');
-      piece.className = 'confetti-piece';
-      piece.style.left = `${(i * 2.1 + (i % 5) * 1.7) % 100}%`;
-      piece.style.background = colors[i % colors.length];
-      piece.style.animationDelay = `${(i % 10) * 0.06}s`;
-      layer.appendChild(piece);
-    }
-    document.body.appendChild(layer);
-    setTimeout(() => layer.remove(), 3200);
   }
 
   function loadStats() {
@@ -143,40 +88,74 @@
         score,
         solution,
         correctPositions,
+        communityStats,
       }));
     } catch {}
   }
 
-  function renderCardFace(words, rotation, opts = {}) {
-    const pos = opts.pos || null;
-    const activeSet = pos ? ACTIVE_DIRS_BY_POS[pos] : null;
-    const rot = rotation || 0;
-    const wordHtml = ['n', 'e', 's', 'w'].map(dir => {
-      const w = cardWord({ words }, dir, rot);
-      const activeCls = activeSet && activeSet.has(dir) ? 'cw-active' : '';
-      return `<div class="cw cw-${dir} ${activeCls}" title="${escapeHtml(w)}">${escapeHtml(w)}</div>`;
-    }).join('');
-
-    const classes = ['clover-card'];
-    if (opts.locked) classes.push('is-locked');
-    else if (opts.wrong) classes.push('is-wrong');
-    if (opts.interactive) classes.push('interactive');
-    if (opts.slotSelected) classes.push('slot-selected');
-    if (opts.spinClass) classes.push(opts.spinClass);
-
-    const centerInner = opts.centerHtml || '<div class="card-hole"></div>';
-    return `<div class="${classes.join(' ')}" ${opts.attrs || ''}>
-      ${wordHtml}
-      <div class="card-center">${centerInner}</div>
-    </div>`;
+  function resetPuzzleUiState() {
+    board = { nw: null, ne: null, sw: null, se: null };
+    poolRotations = {};
+    undoStack = [];
+    attempt = 1;
+    resolved = false;
+    score = 0;
+    solution = null;
+    correctPositions = [];
+    communityStats = null;
+    selectedCardIdx = null;
+    selectedSlotPos = null;
+    hoveredPos = null;
+    focusedEdge = null;
+    focusedSlotPos = 'nw';
+    lastSpinEffect = null;
+    feedbackMsg = '';
   }
 
-  async function init() {
+  function renderArchiveSelector() {
+    const wrap = document.getElementById('dailyArchiveWrap');
+    if (!wrap || !puzzle) return;
+    const dates = puzzle.archive_dates || [];
+    if (!dates.length) {
+      wrap.innerHTML = '';
+      return;
+    }
+    wrap.innerHTML = `
+      <select id="dailyArchiveSelect" class="archive-select" aria-label="Choose Daily Clover date">
+        ${dates.map(item => `
+          <option value="${escapeHtml(item.date)}" ${item.date === puzzle.date ? 'selected' : ''}>
+            ${item.is_today ? `Today · #${item.puzzle_number}` : `${item.date} · #${item.puzzle_number} ${escapeHtml(item.title)}`}
+          </option>
+        `).join('')}
+      </select>
+    `;
+    document.getElementById('dailyArchiveSelect')?.addEventListener('change', e => {
+      const nextDate = e.target.value;
+      const url = new URL(window.location.href);
+      if (puzzle.today && nextDate === puzzle.today) url.searchParams.delete('date');
+      else url.searchParams.set('date', nextDate);
+      window.history.replaceState({}, '', url);
+      loadPuzzleForDate(nextDate);
+    });
+  }
+
+  async function loadPuzzleForDate(dateParam = '') {
     try {
-      const r = await fetch('/api/daily/today/');
-      puzzle = await r.json();
+      const query = dateParam ? `?date=${encodeURIComponent(dateParam)}` : '';
+      const r = await fetch(`/api/daily/today/${query}`);
+      const data = await r.json();
+      if (!r.ok || data.error) {
+        document.getElementById('dailyMain').innerHTML = `<div class="msg-error">${escapeHtml(data.error || "Could not load Daily Clover.")}</div>`;
+        return;
+      }
+
+      resetPuzzleUiState();
+      puzzle = data;
+      communityStats = data.community_stats || null;
+
+      const archiveTag = puzzle.is_archive ? ' · Archive Practice' : '';
       document.getElementById('dailyTitle').textContent = `Daily Clover #${puzzle.puzzle_number} — ${puzzle.title}`;
-      document.getElementById('dailySubtitle').textContent = `${puzzle.date} · 4 cards + 1 decoy · 2 attempts`;
+      document.getElementById('dailySubtitle').textContent = `${puzzle.date}${archiveTag} · 4 cards + 1 decoy · 2 attempts`;
 
       try {
         const saved = JSON.parse(localStorage.getItem(stateStorageKey(puzzle.date)) || 'null');
@@ -187,13 +166,22 @@
           score = saved.score || 0;
           solution = saved.solution || null;
           correctPositions = saved.correctPositions || [];
+          if (!communityStats || (saved.communityStats && (saved.communityStats.total_players || 0) >= (communityStats.total_players || 0))) {
+            communityStats = saved.communityStats || communityStats;
+          }
         }
       } catch {}
 
+      renderArchiveSelector();
       render();
     } catch {
-      document.getElementById('dailyMain').innerHTML = `<div class="msg-error">Could not load today's Daily Clover.</div>`;
+      document.getElementById('dailyMain').innerHTML = `<div class="msg-error">Could not load Daily Clover.</div>`;
     }
+  }
+
+  async function init() {
+    const urlDate = new URLSearchParams(window.location.search).get('date') || '';
+    await loadPuzzleForDate(urlDate);
   }
 
   function render() {
@@ -208,13 +196,15 @@
     const cards = puzzle.cards;
     const placedIds = new Set(POSITIONS.map(p => board[p]?.idx).filter(x => x !== undefined));
     const allFilled = POSITIONS.every(p => Boolean(board[p]));
-    const hasUnlocked = POSITIONS.some(p => board[p] && !board[p].locked);
+    const unlockedSlots = POSITIONS.filter(p => board[p] && !board[p].locked);
+    const hasUnlocked = unlockedSlots.length > 0;
+    const hasUnpinnedUnlocked = unlockedSlots.some(p => !board[p].pinned);
 
     const edgeWords = {
-      n: derivedEdge('nw', 'n', 'ne', 'n'),
-      e: derivedEdge('ne', 'e', 'se', 'e'),
-      s: derivedEdge('sw', 's', 'se', 's'),
-      w: derivedEdge('nw', 'w', 'sw', 'w'),
+      n: derivedEdge(cards, board, 'nw', 'n', 'ne', 'n'),
+      e: derivedEdge(cards, board, 'ne', 'e', 'se', 'e'),
+      s: derivedEdge(cards, board, 'sw', 's', 'se', 's'),
+      w: derivedEdge(cards, board, 'nw', 'w', 'sw', 'w'),
     };
 
     const leafHtml = (edge, label) => `
@@ -235,7 +225,7 @@
           </div>
         </div>`;
       }
-      const card = getCardByIdx(slot.idx);
+      const card = getCardByIdx(cards, slot.idx);
       const spinCls = lastSpinEffect && lastSpinEffect.pos === pos
         ? (lastSpinEffect.dir >= 0 ? 'spin-cw' : 'spin-ccw')
         : '';
@@ -244,6 +234,7 @@
         : `<div class="card-actions">
              <button type="button" class="mini-btn" data-rot="${pos}" data-delta="-1" title="Rotate 90° CCW">↺</button>
              <button type="button" class="mini-btn" data-rot="${pos}" data-delta="1" title="Rotate 90° CW (R)">↻</button>
+             <button type="button" class="mini-btn ${slot.pinned ? 'pin-active' : ''}" data-pin="${pos}" title="${slot.pinned ? 'Unpin card' : 'Pin card'}">📌</button>
              <button type="button" class="mini-btn danger" data-remove="${pos}" title="Remove to pool">✕</button>
            </div>`;
 
@@ -251,6 +242,7 @@
         ${renderCardFace(card ? card.words : ['?', '?', '?', '?'], getRotation(slot), {
           pos,
           locked: slot.locked,
+          pinned: slot.pinned,
           interactive: !slot.locked,
           slotSelected: selectedSlotPos === pos,
           spinClass: spinCls,
@@ -261,6 +253,7 @@
     };
 
     document.getElementById('dailyMain').innerHTML = `
+      ${puzzle.is_archive ? `<div class="archive-badge">🕰 Archive Practice (${escapeHtml(puzzle.date)}) — won't affect today's daily streak</div>` : ''}
       <div class="attempt-banner ${attempt === 2 ? 'attempt-2' : ''}">
         <span>${attempt === 1 ? 'Attempt 1 of 2 — Solve all 4 for 6 points!' : 'Attempt 2 of 2 — Exact cards are locked! Fix the rest (1 pt each).'}</span>
         <span>Daily #${puzzle.puzzle_number}</span>
@@ -269,7 +262,7 @@
       ${feedbackMsg ? `<div class="msg-error" style="background:var(--clue-bg);border-color:var(--clue-border);color:var(--clue-ink);">${escapeHtml(feedbackMsg)}</div>` : ''}
 
       <p style="font-size:0.84rem;color:var(--muted);margin-bottom:8px;">
-        Click a clue to spotlight its edge. Pre-rotate cards in the pool (<code>↻</code>) or use <code>1-5</code>, Arrows, <code>R</code>, <code>Ctrl+Z</code>.
+        Click a clue to spotlight its edge. Pin cards with 📌, pre-rotate in the pool (<code>↻</code>), or use <code>1-5</code>, <code>R</code>, <code>Ctrl+Z</code>.
       </p>
 
       <div class="card-pool" id="cardPool">
@@ -302,7 +295,7 @@
 
       <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap;margin-top:14px;">
         <button type="button" id="undoBtn" class="btn btn-ghost btn-sm" ${undoStack.length ? '' : 'disabled'}>↶ Undo</button>
-        <button type="button" id="clearBoardBtn" class="btn btn-ghost btn-sm" ${hasUnlocked ? '' : 'disabled'}>Clear Unlocked</button>
+        <button type="button" id="clearBoardBtn" class="btn btn-ghost btn-sm" ${hasUnlocked ? '' : 'disabled'}>${hasUnlocked && !hasUnpinnedUnlocked ? 'Clear Pinned' : 'Clear Unlocked'}</button>
         <button type="button" id="submitDailyBtn" class="btn btn-green" ${allFilled ? '' : 'disabled'}>
           ${attempt === 1 ? 'Submit Attempt 1 ✔' : 'Submit Final Guess ✔'}
         </button>
@@ -310,10 +303,17 @@
     `;
 
     lastSpinEffect = null;
-    wireEvents();
+    wireEvents(!hasUnpinnedUnlocked);
   }
 
-  function wireEvents() {
+  function wireEvents(clearIncludesPinned) {
+    const touchHandlers = {
+      canDropOnSlot: targetPos => !board[targetPos]?.locked,
+      onPlace: placeCard,
+      onSwap: swapCards,
+      onRemove: removeCard,
+    };
+
     document.querySelectorAll('[data-focus-leaf]').forEach(el => {
       el.addEventListener('click', () => {
         const edge = el.dataset.focusLeaf;
@@ -350,7 +350,7 @@
         e.dataTransfer.effectAllowed = 'move';
         e.dataTransfer.setData('text/plain', String(idx));
       });
-      attachTouchDnD(el, { type: 'pool', idx });
+      attachTouchDnD(el, { type: 'pool', idx }, touchHandlers);
     });
 
     const poolEl = document.getElementById('cardPool');
@@ -416,7 +416,7 @@
           if (p.type === 'pool') placeCard(pos, p.idx);
           else if (p.type === 'slot' && p.pos !== pos) swapCards(p.pos, pos);
         });
-        attachTouchDnD(el, { type: 'slot', pos });
+        attachTouchDnD(el, { type: 'slot', pos }, touchHandlers);
       }
     });
 
@@ -424,6 +424,12 @@
       btn.addEventListener('click', e => {
         e.stopPropagation();
         rotateCard(btn.dataset.rot, Number(btn.dataset.delta));
+      });
+    });
+    document.querySelectorAll('[data-pin]').forEach(btn => {
+      btn.addEventListener('click', e => {
+        e.stopPropagation();
+        pinCard(btn.dataset.pin);
       });
     });
     document.querySelectorAll('[data-remove]').forEach(btn => {
@@ -434,51 +440,8 @@
     });
 
     document.getElementById('undoBtn')?.addEventListener('click', undoMove);
-    document.getElementById('clearBoardBtn')?.addEventListener('click', clearUnlocked);
+    document.getElementById('clearBoardBtn')?.addEventListener('click', () => clearUnlocked(clearIncludesPinned));
     document.getElementById('submitDailyBtn')?.addEventListener('click', submitDaily);
-  }
-
-  function attachTouchDnD(el, payload) {
-    el.addEventListener('pointerdown', e => {
-      if (e.pointerType !== 'touch' || e.target.closest('button')) return;
-      touchDrag = { payload, startX: e.clientX, startY: e.clientY, active: false, ghost: null, sourceEl: el };
-    });
-    el.addEventListener('pointermove', e => {
-      if (!touchDrag || touchDrag.sourceEl !== el) return;
-      if (!touchDrag.active && Math.hypot(e.clientX - touchDrag.startX, e.clientY - touchDrag.startY) > 10) {
-        touchDrag.active = true;
-        const ghost = el.cloneNode(true);
-        ghost.classList.add('touch-ghost');
-        document.body.appendChild(ghost);
-        touchDrag.ghost = ghost;
-      }
-      if (touchDrag.active && touchDrag.ghost) {
-        e.preventDefault();
-        touchDrag.ghost.style.left = `${e.clientX}px`;
-        touchDrag.ghost.style.top = `${e.clientY}px`;
-      }
-    });
-    const end = e => {
-      if (!touchDrag || touchDrag.sourceEl !== el) return;
-      const wasActive = touchDrag.active;
-      const p = touchDrag.payload;
-      if (touchDrag.ghost) touchDrag.ghost.remove();
-      touchDrag = null;
-      if (!wasActive) return;
-      const target = document.elementFromPoint(e.clientX, e.clientY);
-      const slotEl = target?.closest('[data-slot]');
-      if (slotEl) {
-        const targetPos = slotEl.dataset.slot;
-        if (!board[targetPos]?.locked) {
-          if (p.type === 'pool') placeCard(targetPos, p.idx);
-          else if (p.type === 'slot' && p.pos !== targetPos) swapCards(p.pos, targetPos);
-        }
-        return;
-      }
-      if (p.type === 'slot' && target?.closest('#cardPool')) removeCard(p.pos);
-    };
-    el.addEventListener('pointerup', end);
-    el.addEventListener('pointercancel', end);
   }
 
   function placeCard(pos, idx) {
@@ -492,7 +455,7 @@
         board[k] = null;
       }
     }
-    board[pos] = { idx, rotation: rot, locked: false };
+    board[pos] = { idx, rotation: rot, locked: false, pinned: false };
     selectedCardIdx = null;
     selectedSlotPos = null;
     focusedSlotPos = pos;
@@ -508,6 +471,15 @@
     slot.rotation = ((getRotation(slot) + delta) % 4 + 4) % 4;
     lastSpinEffect = { pos, dir: delta };
     window.SoCloverAudio?.playRotate();
+    saveDailyProgress();
+    render();
+  }
+
+  function pinCard(pos) {
+    const slot = board[pos];
+    if (!slot || slot.locked) return;
+    pushUndo();
+    slot.pinned = !slot.pinned;
     saveDailyProgress();
     render();
   }
@@ -534,10 +506,12 @@
     render();
   }
 
-  function clearUnlocked() {
+  function clearUnlocked(includePinned = false) {
     pushUndo();
     for (const pos of POSITIONS) {
-      if (board[pos] && !board[pos].locked) board[pos] = null;
+      if (!board[pos] || board[pos].locked) continue;
+      if (board[pos].pinned && !includePinned) continue;
+      board[pos] = null;
     }
     selectedCardIdx = null;
     selectedSlotPos = null;
@@ -583,10 +557,14 @@
       resolved = true;
       score = res.score;
       solution = res.solution;
+      communityStats = res.community_stats || communityStats;
       for (const pos of POSITIONS) {
         board[pos].locked = correctPositions.includes(pos);
+        board[pos].pinned = false;
       }
-      recordStats(puzzle.date, score);
+      if (!puzzle.is_archive) {
+        recordStats(puzzle.date, score);
+      }
       if (score === 6) {
         launchConfetti();
         window.SoCloverAudio?.playSuccess();
@@ -595,8 +573,12 @@
       }
     } else {
       for (const pos of POSITIONS) {
-        if (correctPositions.includes(pos)) board[pos].locked = true;
-        else board[pos] = null;
+        if (correctPositions.includes(pos)) {
+          board[pos].locked = true;
+          board[pos].pinned = false;
+        } else {
+          board[pos] = null;
+        }
       }
       attempt = 2;
       undoStack = [];
@@ -607,20 +589,63 @@
     render();
   }
 
+  function renderDistributionCard() {
+    if (!communityStats || !communityStats.total_players) {
+      return `
+        <div class="dist-card">
+          <h4>Global Daily Stats</h4>
+          <p style="font-size:0.84rem;color:var(--muted);">First recorded solve on ${escapeHtml(puzzle.date)} — check back later for global percentiles!</p>
+        </div>`;
+    }
+    const buckets = [6, 4, 3, 2, 1, 0];
+    const dist = communityStats.distribution || {};
+    const maxCount = Math.max(1, ...buckets.map(s => Number(dist[String(s)] || 0)));
+    const topBanner = communityStats.top_pct
+      ? `<span class="badge you">Top ${communityStats.top_pct}% of ${communityStats.total_players} players</span>`
+      : `<span class="badge">${communityStats.total_players} players</span>`;
+
+    return `
+      <div class="dist-card">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+          <h4 style="margin-bottom:0;">Global Daily Distribution (${escapeHtml(puzzle.date)})</h4>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span style="font-size:0.8rem;color:var(--muted);">Avg ${communityStats.avg_score}/6</span>
+            ${topBanner}
+          </div>
+        </div>
+        ${buckets.map(s => {
+          const count = Number(dist[String(s)] || 0);
+          const pct = Math.round((count * 100) / maxCount);
+          const isMine = score === s;
+          return `
+            <div class="dist-row">
+              <span class="dist-label">${s}/6</span>
+              <div class="dist-bar-track">
+                <div class="dist-bar-fill ${isMine ? 'mine' : ''}" style="width:${Math.max(count ? 6 : 0, pct)}%"></div>
+              </div>
+              <span class="dist-count">${count}</span>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+  }
+
   function renderSolved() {
     document.getElementById('dailyPhasePill').textContent = `Solved · ${score} / 6`;
     const stats = loadStats();
     const avg = stats.played ? (stats.totalScore / stats.played).toFixed(1) : '0.0';
     const clues = puzzle.clues;
+    const cards = puzzle.cards;
     const solArr = solution?.arrangement || {};
     const solEdges = solution?.edges || {};
     const okSet = new Set(correctPositions);
 
     const teamEdges = {
-      n: derivedEdge('nw', 'n', 'ne', 'n'),
-      e: derivedEdge('ne', 'e', 'se', 'e'),
-      s: derivedEdge('sw', 's', 'se', 's'),
-      w: derivedEdge('nw', 'w', 'sw', 'w'),
+      n: derivedEdge(cards, board, 'nw', 'n', 'ne', 'n'),
+      e: derivedEdge(cards, board, 'ne', 'e', 'se', 'e'),
+      s: derivedEdge(cards, board, 'sw', 's', 'se', 's'),
+      w: derivedEdge(cards, board, 'nw', 'w', 'sw', 'w'),
     };
     const leafHtml = (edge, label, edgeMap) => `
       <div class="clue-leaf clue-${edge}">
@@ -632,7 +657,7 @@
     const mySlot = pos => {
       const s = board[pos];
       if (!s) return `<div class="board-slot"><div class="drop-slot">Empty</div></div>`;
-      const c = getCardByIdx(s.idx);
+      const c = getCardByIdx(cards, s.idx);
       const isOk = okSet.has(pos);
       return `<div class="board-slot">${renderCardFace(c ? c.words : ['?', '?', '?', '?'], getRotation(s), {
         pos,
@@ -650,6 +675,7 @@
       : (score === 4 && attempt === 2 ? '4 / 6 — Solved on 2nd Try! 🌟' : `Scored ${score} / 6`);
 
     document.getElementById('dailyMain').innerHTML = `
+      ${puzzle.is_archive ? `<div class="archive-badge">🕰 Archive Practice (${escapeHtml(puzzle.date)}) — streak unchanged</div>` : ''}
       <div class="msg-success" style="text-align:center;font-size:1.15rem;">${headline}</div>
 
       <div class="streak-grid">
@@ -658,6 +684,8 @@
         <div class="streak-stat"><strong>${stats.bestStreak}</strong><span>Best Streak</span></div>
         <div class="streak-stat"><strong>${avg}</strong><span>Avg Score</span></div>
       </div>
+
+      ${renderDistributionCard()}
 
       <div class="compare-grid">
         <div class="compare-col">
@@ -684,7 +712,7 @@
       </div>
     `;
 
-    document.getElementById('shareDailyBtn')?.addEventListener('click', async e => {
+    document.getElementById('shareDailyBtn')?.addEventListener('click', e => {
       const btn = e.currentTarget;
       const boxes = POSITIONS.map(p => (okSet.has(p) ? '🟩' : '🟥')).join('');
       const txt = [
@@ -693,9 +721,7 @@
         `${boxes.slice(0, 2)}\n${boxes.slice(2, 4)}`,
         `${window.location.origin}/daily/`,
       ].join('\n');
-      try { await navigator.clipboard.writeText(txt); } catch {}
-      btn.textContent = '✅ Copied!';
-      setTimeout(() => { btn.textContent = '📋 Share Daily Result'; }, 2000);
+      copyToClipboard(txt, btn, '📋 Share Daily Result');
     });
   }
 

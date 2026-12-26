@@ -1,5 +1,9 @@
 {% extends "game/base.html" %}
 
+{% block og_title %}{% if code_preset %}Join So Clover Room {{ code_preset }}!{% else %}So Clover Online — Co-op &amp; Daily Word Game{% endif %}{% endblock %}
+{% block twitter_title %}{% if code_preset %}Join So Clover Room {{ code_preset }}!{% else %}So Clover Online — Co-op &amp; Daily Word Game{% endif %}{% endblock %}
+{% block og_description %}{% if code_preset %}You're invited to play So Clover in room {{ code_preset }} — jump in and write clever word clues!{% else %}Write clever single-word clues connecting pairs of words, then team up to solve every 4-leaf clover!{% endif %}{% endblock %}
+
 {% block content %}
 <div class="home-wrap">
   <h2>🍀 So Clover Online</h2>

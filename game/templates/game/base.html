@@ -4,7 +4,23 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#1f6f3e">
+  <meta name="description" content="{% block meta_description %}Play So Clover Online — write clever single-word clues connecting pairs of words, then team up to solve every 4-leaf clover or try today's Daily Challenge.{% endblock %}">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="So Clover Online">
+  <meta property="og:title" content="{% block og_title %}So Clover Online{% endblock %}">
+  <meta property="og:description" content="{% block og_description %}Write clever single-word clues connecting pairs of words, then team up to solve every 4-leaf clover!{% endblock %}">
+  <meta property="og:image" content="{{ request.scheme }}://{{ request.get_host }}{% static 'game/og-image.png' %}">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="{% block twitter_title %}So Clover Online{% endblock %}">
+  <meta name="twitter:description" content="{% block twitter_description %}Co-op &amp; Daily word association board game — play with friends right in your browser.{% endblock %}">
+  <meta name="twitter:image" content="{{ request.scheme }}://{{ request.get_host }}{% static 'game/og-image.png' %}">
+  <link rel="manifest" href="{% url 'manifest_json' %}">
   <link rel="icon" type="image/x-icon" href="{% static 'game/favicon.ico' %}">
+  <link rel="icon" type="image/svg+xml" href="{% static 'game/icon.svg' %}">
+  <link rel="apple-touch-icon" href="{% static 'game/icon-192.png' %}">
   <title>{% block title %}So Clover Online{% endblock %}</title>
   <script>
   (() => {

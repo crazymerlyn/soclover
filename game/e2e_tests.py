@@ -1,8 +1,10 @@
 import os
+import shutil
 
 from django.contrib.staticfiles.testing import StaticLiveServerTestCase
 from playwright.sync_api import sync_playwright
 
+from game.daily_puzzles import get_daily_puzzle
 from game.models import Player, Room
 
 
@@ -13,11 +15,19 @@ class SoCloverE2ETests(StaticLiveServerTestCase):
         os.environ["DJANGO_ALLOW_ASYNC_UNSAFE"] = "true"
         super().setUpClass()
         cls.playwright = sync_playwright().start()
-        cls.browser = cls.playwright.chromium.launch(
-            executable_path="/usr/bin/google-chrome",
-            headless=True,
-            args=["--no-sandbox", "--disable-dev-shm-usage"],
+        chrome_path = (
+            os.environ.get("CHROME_PATH")
+            or shutil.which("google-chrome")
+            or shutil.which("chromium-browser")
+            or shutil.which("chromium")
         )
+        launch_kwargs = {
+            "headless": True,
+            "args": ["--no-sandbox", "--disable-dev-shm-usage"],
+        }
+        if chrome_path:
+            launch_kwargs["executable_path"] = chrome_path
+        cls.browser = cls.playwright.chromium.launch(**launch_kwargs)
 
     @classmethod
     def tearDownClass(cls):
@@ -99,6 +109,7 @@ class SoCloverE2ETests(StaticLiveServerTestCase):
 
             alice.wait_for_selector("text=It's your clover!", timeout=10000)
             bob.wait_for_selector("#cardPool", timeout=10000)
+            self.assertTrue(bob.evaluate("Boolean(window.SoCloverUI)"))
 
             # Bob places cards on Alice's clover (nw exact, others wrong) -> Attempt 1 partial lock
             truth_a = alice_p.clover.data["arrangement"]
@@ -107,12 +118,21 @@ class SoCloverE2ETests(StaticLiveServerTestCase):
 
             bob.click(f'[data-pool-idx="{nw_idx}"]')
             bob.click('[data-drop-slot="nw"]')
-            # Rotate nw to exact rotation
+            # Test soft pin + Clear Unlocked preserves nw
+            bob.click('[data-pin="nw"]')
+            bob.wait_for_selector('[data-slot="nw"] .clover-card.is-pinned')
+            ne_idx = truth_a["ne"]["card_idx"]
+            bob.click(f'[data-pool-idx="{ne_idx}"]')
+            bob.click('[data-drop-slot="ne"]')
+            bob.click("#clearBoardBtn")
+            bob.wait_for_selector('[data-slot="nw"] .clover-card.is-pinned')
+            bob.wait_for_selector('[data-drop-slot="ne"]')
+            # Unpin nw and rotate nw to exact rotation
+            bob.click('[data-pin="nw"]')
             for _ in range(nw_rot):
                 bob.click('[data-rot="nw"][data-delta="1"]')
 
             # Place remaining 3 wrong slots/cards
-            ne_idx = truth_a["ne"]["card_idx"]
             sw_idx = truth_a["sw"]["card_idx"]
             se_idx = truth_a["se"]["card_idx"]
             bob.click(f'[data-pool-idx="{ne_idx}"]')
@@ -163,6 +183,9 @@ class SoCloverE2ETests(StaticLiveServerTestCase):
 
             alice.click("#submitGuessBtn")
             alice.wait_for_selector("text=6 / 6 — Perfect 1st Try!", timeout=10000)
+            # Test table reaction popup in scoring
+            bob.click('[data-react="🍀"]')
+            alice.wait_for_selector(".reaction-float", timeout=10000)
             alice.click("#nextCloverBtn")
 
             # Finished screen: Copy Results & Play Again returns both to Lobby
@@ -284,6 +307,7 @@ class SoCloverE2ETests(StaticLiveServerTestCase):
             page = ctx.new_page()
             page.goto(f"{self.live_server_url}/daily/")
             page.wait_for_selector("#cardPool .pool-card", timeout=10000)
+            self.assertTrue(page.evaluate("Boolean(window.SoCloverUI)"))
 
             # Toggle dark mode
             page.click("#themeToggleBtn")
@@ -306,6 +330,26 @@ class SoCloverE2ETests(StaticLiveServerTestCase):
             page.wait_for_selector('[data-card-slot="nw"]')
             page.click("#undoBtn")
             page.wait_for_selector('[data-drop-slot="nw"]')
+
+            # Archive selector switches cleanly to yesterday
+            opt_val = page.locator("#dailyArchiveSelect option").nth(1).get_attribute("value")
+            page.select_option("#dailyArchiveSelect", opt_val)
+            page.wait_for_selector(".archive-badge", timeout=10000)
+
+            # Switch back to today, solve it on 1st try, and verify Global Daily Distribution card
+            today_val = page.locator("#dailyArchiveSelect option").nth(0).get_attribute("value")
+            page.select_option("#dailyArchiveSelect", today_val)
+            page.wait_for_selector("#cardPool .pool-card", timeout=10000)
+            daily_truth = get_daily_puzzle()["arrangement"]
+            for pos in ("nw", "ne", "sw", "se"):
+                card_idx = daily_truth[pos]["card_idx"]
+                page.click(f'[data-pool-idx="{card_idx}"]')
+                page.click(f'[data-drop-slot="{pos}"]')
+                for _ in range(daily_truth[pos]["rotation"]):
+                    page.click(f'[data-rot="{pos}"][data-delta="1"]')
+            page.click("#submitDailyBtn")
+            page.wait_for_selector("text=6 / 6 — Perfect 1st Try!", timeout=10000)
+            page.wait_for_selector(".dist-card", timeout=10000)
         finally:
             ctx.close()
 

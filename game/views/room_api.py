@@ -1,704 +1,59 @@
+"""Room, gameplay, reaction, and multiplayer JSON API endpoints."""
+
 import datetime
 import hashlib
 import json
-import os
 import re
 import secrets
 
-import segno
 from django.db import transaction
 from django.db.models import Max
 from django.http import Http404, HttpResponseNotModified, JsonResponse
-from django.shortcuts import redirect, render
-from django.urls import reverse
 from django.utils import timezone
-from django.views.decorators.csrf import csrf_exempt
-from django.views.decorators.http import require_GET, require_http_methods, require_POST
+from django.views.decorators.http import require_GET, require_POST
 
-from .daily_puzzles import DAILY_PUZZLES, build_bot_clover_data, get_daily_puzzle
-from .game_logic import (
+from ..ai_clues import generate_ai_clover_for_deck
+from ..daily_puzzles import DAILY_PUZZLES, build_bot_clover_data, get_daily_puzzle
+from ..game_logic import (
     POSITIONS,
     append_activity,
     clue_conflicts_with_cards,
     compute_team_rank,
     empty_draft_board,
-    evaluate_arrangement,
     get_edge_words,
     get_rotation,
     normalize_draft_board,
 )
-from .models import (
+from ..models import (
     ALLOWED_AI_CLOVERS,
     ALLOWED_DECOY_COUNTS,
     ALLOWED_MODES,
     ALLOWED_TIMERS,
     ALLOWED_WORD_PACKS,
-    HOST_TIMEOUT_SECONDS,
-    MAX_PLAYERS,
     Clover,
     Guess,
     Player,
     Room,
-    create_room_with_retry,
-    generate_rejoin_token,
 )
-from .ratelimit import rate_limit
-from .words import WORD_PACK_LABELS, build_custom_deck, get_deck_for_room
-
-_csprng = secrets.SystemRandom()
-LAST_ACTIVE_THROTTLE_SECONDS = 5
-
-
-# ─────────────────────────── helpers ────────────────────────────────────────
-
-
-def ensure_session(request):
-    sk = request.session.get("_player_id")
-    if not sk:
-        sk = secrets.token_hex(16)
-        request.session["_player_id"] = sk
-    return sk
-
-
-def get_player(request, room):
-    sk = request.session.get("_player_id")
-    if not sk:
-        return None
-    return Player.objects.filter(room=room, session_key=sk, is_bot=False).first()
-
-
-def get_room_or_json404(code):
-    try:
-        return Room.objects.get(code=code.upper())
-    except Room.DoesNotExist:
-        raise Http404("Room not found.")
-
-
-def clover_players_list(room):
-    """Return ordered list of players who have a Clover in the current round."""
-    return list(
-        room.players.filter(clover__isnull=False)
-        .select_related("clover")
-        .order_by("order")
-    )
-
-
-def eligible_coop_guessers(room, owner):
-    """Return ordered list of human player IDs eligible to vote/guess on `owner`'s clover."""
-    humans = list(room.players.filter(is_bot=False).order_by("order"))
-    is_solo = len(humans) == 1
-    return [
-        p.id
-        for p in humans
-        if p.id != owner.id or is_solo or owner.is_bot
-    ]
-
-
-def players_list(
-    room,
-    include_submitted=False,
-    include_guess_submitted=None,
-    include_rejoin_tokens=False,
-):
-    qs = room.players.select_related("clover").order_by("order")
-    guess_map = {}
-    if include_guess_submitted is not None:
-        guess_map = dict(
-            Guess.objects.filter(
-                guesser__room=room, clover=include_guess_submitted
-            ).values_list("guesser_id", "submitted")
-        )
-
-    out = []
-    for p in qs:
-        try:
-            clover = p.clover
-        except Clover.DoesNotExist:
-            clover = None
-        d = {
-            "id": p.id,
-            "name": p.name,
-            "is_host": p.is_host,
-            "is_visitor": p.is_visitor,
-            "is_bot": p.is_bot,
-            "score": p.score,
-            "clover_resolved": clover.resolved if clover else False,
-            "clover_score": clover.score if clover else 0,
-        }
-        if include_submitted:
-            d["clues_submitted"] = clover.clues_submitted if clover else False
-        if include_guess_submitted is not None:
-            d["guess_submitted"] = guess_map.get(p.id, False)
-        if include_rejoin_tokens and not p.is_bot:
-            d["rejoin_token"] = p.ensure_rejoin_token()
-        out.append(d)
-    return out
-
-
-def _maybe_handover_host(room, player):
-    """Transfer host role only when host is missing or inactive past timeout (never to bots)."""
-    now = timezone.now()
-    cutoff = now - datetime.timedelta(seconds=HOST_TIMEOUT_SECONDS)
-
-    current_host = room.players.filter(is_host=True, is_bot=False).first()
-    if current_host is not None and current_host.last_active >= cutoff:
-        return
-
-    with transaction.atomic():
-        locked_host = (
-            Player.objects.select_for_update()
-            .filter(room=room, is_host=True, is_bot=False)
-            .first()
-        )
-        if locked_host is None:
-            next_host = (
-                Player.objects.select_for_update()
-                .filter(room=room, is_bot=False)
-                .order_by("is_visitor", "order", "joined_at")
-                .first()
-            )
-            if next_host:
-                next_host.is_host = True
-                next_host.save(update_fields=["is_host"])
-                player.refresh_from_db()
-            return
-
-        if locked_host.last_active < cutoff:
-            next_host = (
-                Player.objects.select_for_update()
-                .filter(room=room, is_bot=False, last_active__gt=cutoff)
-                .exclude(id=locked_host.id)
-                .order_by("is_visitor", "order", "joined_at")
-                .first()
-            )
-            if next_host:
-                locked_host.is_host = False
-                locked_host.save(update_fields=["is_host"])
-                next_host.is_host = True
-                next_host.save(update_fields=["is_host"])
-                player.refresh_from_db()
-
-
-def _deal_decoy_indices(room, clover, deck):
-    """Pick room.decoy_count decoy card indices from the room's deck."""
-    decoy_count = max(0, int(room.decoy_count))
-    if decoy_count == 0:
-        return []
-
-    arrangement = clover.data["arrangement"]
-    own_indices = {arrangement[pos]["card_idx"] for pos in POSITIONS}
-
-    room_used_indices = set(own_indices)
-    for other_clover in Clover.objects.filter(player__room=room).exclude(id=clover.id):
-        other_arr = (other_clover.data or {}).get("arrangement") or {}
-        for pos in POSITIONS:
-            entry = other_arr.get(pos)
-            if isinstance(entry, dict) and isinstance(entry.get("card_idx"), int):
-                room_used_indices.add(entry["card_idx"])
-
-    pool = [i for i in range(len(deck)) if i not in room_used_indices]
-    if len(pool) < decoy_count:
-        pool = [i for i in range(len(deck)) if i not in own_indices]
-    if len(pool) < decoy_count:
-        return []
-    return _csprng.sample(pool, decoy_count)
-
-
-def _record_round_history(room):
-    """Record completed round metrics into room.session_history once per round_number."""
-    history = list(room.session_history or [])
-    if any(h.get("round") == room.round_number for h in history):
-        return
-
-    clover_players = clover_players_list(room)
-    if not clover_players:
-        return
-
-    if room.game_mode == Room.MODE_COMPETITIVE:
-        top = room.players.filter(is_bot=False).order_by("-score", "order").first()
-        team_score = top.score if top else 0
-        max_score = len(clover_players) * 4
-        perfect_clovers = 0
-        winner = top.name if top else ""
-    else:
-        team_score = sum(p.clover.score for p in clover_players)
-        max_score = len(clover_players) * 6
-        perfect_clovers = sum(1 for p in clover_players if p.clover.score == 6)
-        winner = ""
-
-    percent = round(team_score * 100 / max_score) if max_score > 0 else 0
-    history.append(
-        {
-            "round": room.round_number,
-            "mode": room.game_mode,
-            "team_score": team_score,
-            "max_score": max_score,
-            "percent": percent,
-            "perfect_clovers": perfect_clovers,
-            "winner": winner,
-        }
-    )
-    room.session_history = history[-20:]
-    room.save(update_fields=["session_history"])
-
-
-def _session_stats(room):
-    history = list(room.session_history or [])
-    return {
-        "rounds_played": len(history),
-        "best_percent": max((h.get("percent", 0) for h in history), default=0),
-        "best_score": max((h.get("team_score", 0) for h in history), default=0),
-        "total_perfect_clovers": sum(h.get("perfect_clovers", 0) for h in history),
-        "history": history[-5:],
-    }
-
-
-def _apply_coop_guess(room, clover, candidate, actor_name):
-    """Evaluate a Co-op board arrangement and advance Attempt 1 -> Attempt 2 or Scoring."""
-    correct_positions, wrong_positions = evaluate_arrangement(
-        candidate, clover.data["arrangement"]
-    )
-    attempt_just_played = clover.attempt
-
-    history = list(clover.attempt_history or [])
-    history.append(
-        {
-            "attempt": attempt_just_played,
-            "submitted_by": actor_name,
-            "board": {
-                pos: {
-                    "idx": candidate[pos]["idx"],
-                    "rotation": candidate[pos]["rotation"],
-                }
-                for pos in POSITIONS
-            },
-            "correct_positions": correct_positions,
-            "wrong_positions": wrong_positions,
-        }
-    )
-    clover.attempt_history = history
-    clover.ready_voters = []
-
-    if attempt_just_played == 1:
-        if len(correct_positions) == 4:
-            clover.score = 6
-            clover.resolved = True
-            for pos in POSITIONS:
-                candidate[pos]["locked"] = True
-            clover.draft_board = candidate
-            room.status = Room.STATUS_SCORING
-            room.save(update_fields=["status"])
-            act_msg = "solved all 4 on Attempt 1 (6/6)!"
-        else:
-            next_board = empty_draft_board()
-            for pos in correct_positions:
-                entry = candidate[pos]
-                entry["locked"] = True
-                next_board[pos] = entry
-            clover.draft_board = next_board
-            clover.attempt = 2
-            act_msg = f"submitted Attempt 1 ({len(correct_positions)}/4 locked)"
-    else:
-        clover.score = len(correct_positions)
-        clover.resolved = True
-        for pos in POSITIONS:
-            candidate[pos]["locked"] = pos in correct_positions
-        clover.draft_board = candidate
-        room.status = Room.STATUS_SCORING
-        room.save(update_fields=["status"])
-        act_msg = f"submitted Attempt 2 ({clover.score}/4)"
-
-    clover.board_version += 1
-    append_activity(clover, actor_name, act_msg)
-    clover.save(
-        update_fields=[
-            "attempt_history",
-            "draft_board",
-            "attempt",
-            "score",
-            "resolved",
-            "board_version",
-            "activity_log",
-            "ready_voters",
-        ]
-    )
-
-    return {
-        "attempt": attempt_just_played,
-        "next_attempt": clover.attempt,
-        "resolved": clover.resolved,
-        "score": clover.score,
-        "correct_positions": correct_positions,
-        "wrong_positions": wrong_positions,
-        "draft_board": clover.draft_board,
-        "board_version": clover.board_version,
-        "activity_log": clover.activity_log,
-    }
-
-
-def _remove_player_from_room(room, player_to_remove):
-    """Remove a human player from `room` cleanly, preserving host and turn invariants."""
-    was_host = player_to_remove.is_host
-    clover_players_before = clover_players_list(room)
-    removed_clover_idx = next(
-        (i for i, cp in enumerate(clover_players_before) if cp.id == player_to_remove.id),
-        None,
-    )
-
-    player_to_remove.delete()
-
-    remaining_players = list(room.players.order_by("order"))
-    for i, p in enumerate(remaining_players):
-        if p.order != i:
-            p.order = i
-            p.save(update_fields=["order"])
-
-    remaining_humans = [p for p in remaining_players if not p.is_bot]
-    if was_host and remaining_humans:
-        new_host = remaining_humans[0]
-        new_host.is_host = True
-        new_host.save(update_fields=["is_host"])
-
-    if not remaining_humans and room.status != Room.STATUS_LOBBY:
-        room.status = Room.STATUS_FINISHED
-        room.save(update_fields=["status"])
-        _record_round_history(room)
-        return
-
-    if removed_clover_idx is None:
-        if (
-            room.game_mode == Room.MODE_COMPETITIVE
-            and room.status == Room.STATUS_GUESSING
-        ):
-            remaining_clovers = clover_players_list(room)
-            if remaining_clovers and room.current_clover_index < len(remaining_clovers):
-                cur_owner = remaining_clovers[room.current_clover_index]
-                cur_clover = cur_owner.clover
-                total_g = sum(
-                    1
-                    for p in remaining_humans
-                    if p.id != cur_owner.id and not p.is_visitor
-                )
-                if (
-                    total_g > 0
-                    and Guess.objects.filter(clover=cur_clover, submitted=True).count() >= total_g
-                ):
-                    cur_clover.resolved = True
-                    cur_clover.save(update_fields=["resolved"])
-                    room.status = Room.STATUS_SCORING
-                    room.save(update_fields=["status"])
-        return
-
-    remaining_clovers = clover_players_list(room)
-    if room.status != Room.STATUS_LOBBY and len(remaining_clovers) == 0:
-        room.status = Room.STATUS_FINISHED
-        room.save(update_fields=["status"])
-        _record_round_history(room)
-        return
-
-    if room.status == Room.STATUS_WRITING:
-        if all(p.clover.clues_submitted for p in remaining_clovers):
-            room.status = Room.STATUS_GUESSING
-            room.current_clover_index = 0
-            room.save(update_fields=["status", "current_clover_index"])
-
-    elif room.status in (Room.STATUS_GUESSING, Room.STATUS_SCORING):
-        if room.current_clover_index == removed_clover_idx:
-            if room.current_clover_index >= len(remaining_clovers):
-                room.status = Room.STATUS_FINISHED
-                room.save(update_fields=["status"])
-                _record_round_history(room)
-            else:
-                next_clover_obj = remaining_clovers[room.current_clover_index].clover
-                room.status = (
-                    Room.STATUS_SCORING
-                    if next_clover_obj.resolved
-                    else Room.STATUS_GUESSING
-                )
-                room.save(update_fields=["status", "current_clover_index"])
-        elif room.current_clover_index > removed_clover_idx:
-            room.current_clover_index = max(0, room.current_clover_index - 1)
-            room.save(update_fields=["current_clover_index"])
-
-
-# ─────────────────────────── page views ─────────────────────────────────────
-
-
-@rate_limit("home_post", limit=20, window_seconds=300, html=True, methods=("POST",))
-def home(request):
-    error = None
-    if request.method == "POST":
-        action = request.POST.get("action")
-        player_name = request.POST.get("name", "").strip()[:50]
-
-        if not player_name:
-            error = "Please enter your name."
-        else:
-            sk = ensure_session(request)
-
-            if action == "create":
-                try:
-                    room = create_room_with_retry()
-                except RuntimeError:
-                    return render(
-                        request,
-                        "game/home.html",
-                        {
-                            "error": "Could not create room. Please try again.",
-                            "max_players": MAX_PLAYERS,
-                            "code_preset": "",
-                        },
-                    )
-                Player.objects.create(
-                    room=room,
-                    name=player_name,
-                    session_key=sk,
-                    rejoin_token=generate_rejoin_token(),
-                    is_host=True,
-                    order=0,
-                )
-                return redirect("lobby", code=room.code)
-
-            elif action == "join":
-                code = request.POST.get("code", "").strip().upper()
-                room = Room.objects.filter(code=code).first()
-                if not room:
-                    error = "Room not found. Check the code and try again."
-                elif room.status == Room.STATUS_FINISHED:
-                    error = "That game has already ended."
-                else:
-                    with transaction.atomic():
-                        locked_room = Room.objects.select_for_update().get(id=room.id)
-                        existing_by_name = locked_room.players.filter(
-                            name__iexact=player_name, is_bot=False
-                        ).first()
-                        existing_by_session = locked_room.players.filter(
-                            session_key=sk, is_bot=False
-                        ).first()
-
-                        if existing_by_name and existing_by_name.session_key != sk:
-                            error = (
-                                "That name is already taken in this room. "
-                                "Please choose another name."
-                            )
-                        elif existing_by_session:
-                            if existing_by_session.name != player_name:
-                                existing_by_session.name = player_name
-                                existing_by_session.save(update_fields=["name"])
-                            dest = (
-                                "lobby"
-                                if locked_room.status == Room.STATUS_LOBBY
-                                else "game_view"
-                            )
-                            return redirect(dest, code=locked_room.code)
-                        elif locked_room.players.filter(is_bot=False).count() >= MAX_PLAYERS:
-                            error = f"Room is full (max {MAX_PLAYERS} players)."
-                        else:
-                            is_visitor = locked_room.status != Room.STATUS_LOBBY
-                            max_order = locked_room.players.aggregate(
-                                max_order=Max("order")
-                            )["max_order"]
-                            next_order = (max_order + 1) if max_order is not None else 0
-                            Player.objects.create(
-                                room=locked_room,
-                                name=player_name,
-                                session_key=sk,
-                                rejoin_token=generate_rejoin_token(),
-                                is_host=False,
-                                is_visitor=is_visitor,
-                                order=next_order,
-                            )
-                            dest = (
-                                "lobby"
-                                if locked_room.status == Room.STATUS_LOBBY
-                                else "game_view"
-                            )
-                            return redirect(dest, code=locked_room.code)
-
-    code_preset = request.GET.get("code", "").strip().upper()
-    return render(
-        request,
-        "game/home.html",
-        {
-            "error": error,
-            "max_players": MAX_PLAYERS,
-            "code_preset": code_preset,
-        },
-    )
-
-
-def lobby(request, code):
-    code = code.upper()
-    try:
-        room = get_room_or_json404(code)
-    except Http404:
-        return redirect("home")
-    player = get_player(request, room)
-
-    if not player:
-        return redirect(f"{reverse('home')}?code={code}")
-    if room.status != Room.STATUS_LOBBY:
-        return redirect("game_view", code=code)
-
-    player.ensure_rejoin_token()
-    invite_url = request.build_absolute_uri(f"{reverse('home')}?code={room.code}")
-    qr_svg = segno.make(invite_url, error="m").svg_inline(
-        scale=4, border=2, dark="#144d2a", light="#ffffff"
-    )
-    return render(
-        request,
-        "game/lobby.html",
-        {
-            "room": room,
-            "player": player,
-            "invite_url": invite_url,
-            "qr_svg": qr_svg,
-            "word_pack_labels": WORD_PACK_LABELS,
-        },
-    )
-
-
-def game_view(request, code):
-    code = code.upper()
-    try:
-        room = get_room_or_json404(code)
-    except Http404:
-        return redirect("home")
-    player = get_player(request, room)
-
-    if not player:
-        return redirect(f"{reverse('home')}?code={code}")
-    if room.status == Room.STATUS_LOBBY:
-        return redirect("lobby", code=code)
-
-    player.ensure_rejoin_token()
-    return render(request, "game/game.html", {"room": room, "player": player})
-
-
-def rejoin_player(request, code, token):
-    code = code.upper()
-    if not token:
-        return redirect("home")
-    player = (
-        Player.objects.select_related("room")
-        .filter(room__code=code, rejoin_token=token, is_bot=False)
-        .first()
-    )
-    if not player:
-        return redirect(f"{reverse('home')}?code={code}")
-
-    request.session["_player_id"] = player.session_key
-    request.session.modified = True
-    Player.objects.filter(id=player.id).update(last_active=timezone.now())
-    dest = "lobby" if player.room.status == Room.STATUS_LOBBY else "game_view"
-    return redirect(dest, code=player.room.code)
-
-
-def daily_view(request):
-    return render(request, "game/daily.html")
-
-
-# ─────────────────────────── Daily Challenge APIs ───────────────────────────
-
-
-def _parse_daily_date(raw_date):
-    today = timezone.now().date()
-    if not raw_date:
-        return today
-    try:
-        parsed = datetime.date.fromisoformat(str(raw_date).strip())
-    except ValueError:
-        return None
-    if parsed > today:
-        return today
-    return parsed
-
-
-@require_GET
-def daily_today(request):
-    target_date = _parse_daily_date(request.GET.get("date"))
-    if target_date is None:
-        return JsonResponse({"error": "Invalid date format."}, status=400)
-    daily = get_daily_puzzle(target_date)
-    return JsonResponse(
-        {
-            "date": daily["date_str"],
-            "puzzle_number": daily["puzzle_number"],
-            "title": daily["puzzle"]["title"],
-            "clues": daily["puzzle"]["clues"],
-            "cards": daily["pool_cards"],
-        }
-    )
-
-
-@require_POST
-@rate_limit("daily_check", limit=30, window_seconds=60)
-def daily_check(request):
-    try:
-        body = json.loads(request.body or "{}")
-    except (json.JSONDecodeError, ValueError):
-        return JsonResponse({"error": "Invalid JSON."}, status=400)
-
-    target_date = _parse_daily_date(body.get("date"))
-    if target_date is None:
-        return JsonResponse({"error": "Invalid date."}, status=400)
-
-    attempt = body.get("attempt", 1)
-    if attempt not in (1, 2):
-        return JsonResponse({"error": "Attempt must be 1 or 2."}, status=400)
-
-    daily = get_daily_puzzle(target_date)
-    dealt_indices = {c["idx"] for c in daily["pool_cards"]}
-    candidate, err_resp = _validate_candidate_arrangement(
-        body.get("arrangement"), dealt_indices
-    )
-    if err_resp is not None:
-        return err_resp
-
-    correct_positions, wrong_positions = evaluate_arrangement(
-        candidate, daily["arrangement"]
-    )
-    if attempt == 1:
-        if len(correct_positions) == 4:
-            return JsonResponse(
-                {
-                    "success": True,
-                    "resolved": True,
-                    "score": 6,
-                    "correct_positions": correct_positions,
-                    "wrong_positions": wrong_positions,
-                    "solution": {
-                        "arrangement": daily["arrangement"],
-                        "edges": daily["edges"],
-                    },
-                }
-            )
-        return JsonResponse(
-            {
-                "success": True,
-                "resolved": False,
-                "score": 0,
-                "correct_positions": correct_positions,
-                "wrong_positions": wrong_positions,
-            }
-        )
-
-    return JsonResponse(
-        {
-            "success": True,
-            "resolved": True,
-            "score": len(correct_positions),
-            "correct_positions": correct_positions,
-            "wrong_positions": wrong_positions,
-            "solution": {
-                "arrangement": daily["arrangement"],
-                "edges": daily["edges"],
-            },
-        }
-    )
-
-
-# ─────────────────────────── Room API endpoints ─────────────────────────────
+from ..ratelimit import rate_limit
+from ..words import build_custom_deck, get_deck_for_room
+from .helpers import (
+    ALLOWED_REACTIONS,
+    LAST_ACTIVE_THROTTLE_SECONDS,
+    _apply_coop_guess,
+    _csprng,
+    _deal_decoy_indices,
+    _maybe_handover_host,
+    _record_round_history,
+    _remove_player_from_room,
+    _session_stats,
+    _validate_candidate_arrangement,
+    clover_players_list,
+    eligible_coop_guessers,
+    get_player,
+    get_room_or_json404,
+    players_list,
+)
 
 
 @require_POST
@@ -784,7 +139,6 @@ def update_settings(request, code):
             )
         updates["word_pack"] = pack
 
-    parsed_custom = None
     if "custom_words" in body:
         raw_cw = body.get("custom_words")
         if isinstance(raw_cw, str):
@@ -931,8 +285,9 @@ def start_game(request, code):
             if len(avail_puzzles) < room.ai_clover_count:
                 used_bot_ids = []
                 avail_puzzles = [pz for pz in DAILY_PUZZLES if pz["id"] != today_pid]
-            chosen_puzzles = _csprng.sample(avail_puzzles, room.ai_clover_count)
-            for b_idx, pz in enumerate(chosen_puzzles):
+            fallback_puzzles = _csprng.sample(avail_puzzles, room.ai_clover_count)
+
+            for b_idx, pz in enumerate(fallback_puzzles):
                 bot_name = "CloverBot 🤖" if b_idx == 0 else f"CloverBot #{b_idx + 1} 🤖"
                 bot_player = Player.objects.create(
                     room=room,
@@ -943,9 +298,22 @@ def start_game(request, code):
                     is_bot=True,
                     order=len(humans) + b_idx,
                 )
+
+                ai_res = generate_ai_clover_for_deck(
+                    deck,
+                    used_set | dealt_total,
+                    decoy_count=room.decoy_count,
+                )
+                if ai_res is not None:
+                    bot_data, bot_card_indices = ai_res
+                    dealt_total.update(bot_card_indices[:4])
+                else:
+                    bot_data = build_bot_clover_data(pz)
+                    used_bot_ids.append(pz["id"])
+
                 Clover.objects.create(
                     player=bot_player,
-                    data=build_bot_clover_data(pz),
+                    data=bot_data,
                     clues_submitted=True,
                     draft_board=empty_draft_board(),
                     attempt=1,
@@ -956,10 +324,10 @@ def start_game(request, code):
                     activity_log=[],
                     ready_voters=[],
                 )
-                used_bot_ids.append(pz["id"])
 
         room.used_card_indices = sorted(used_set | dealt_total)
         room.used_bot_puzzles = used_bot_ids
+        room.recent_reactions = []
         room.status = Room.STATUS_WRITING
         room.current_clover_index = 0
         room.writing_started_at = timezone.now()
@@ -967,6 +335,7 @@ def start_game(request, code):
             update_fields=[
                 "used_card_indices",
                 "used_bot_puzzles",
+                "recent_reactions",
                 "status",
                 "current_clover_index",
                 "writing_started_at",
@@ -1020,6 +389,7 @@ def get_state(request, code):
         "custom_word_count": len(room.custom_words or []),
         "ai_clover_count": room.ai_clover_count,
         "session_stats": _session_stats(room),
+        "recent_reactions": (room.recent_reactions or [])[-12:],
         "my_player_id": player.id,
         "my_rejoin_token": my_token,
         "is_host": player.is_host,
@@ -1031,7 +401,6 @@ def get_state(request, code):
     include_submitted = False
     include_guess_submitted = None
 
-    # ── Writing phase ───────────────────────────────────────────────────────
     if room.status == Room.STATUS_WRITING:
         include_submitted = True
         human_clovers = [p for p in clover_players if not p.is_bot]
@@ -1070,7 +439,6 @@ def get_state(request, code):
                         "total_writers": total_writers,
                     }
 
-    # ── Guessing / Scoring phase ────────────────────────────────────────────
     elif room.status in (Room.STATUS_GUESSING, Room.STATUS_SCORING):
         if not clover_players:
             state["guessing"] = {"error": "No active clovers in room."}
@@ -1171,7 +539,6 @@ def get_state(request, code):
                     scoring_payload["competitive_guesses"] = comp_guesses
                 state["scoring"] = scoring_payload
 
-    # ── Finished ────────────────────────────────────────────────────────────
     elif room.status == Room.STATUS_FINISHED:
         clovers_summary = []
         for p in clover_players:
@@ -1342,50 +709,6 @@ def unsubmit_clues(request, code):
     return JsonResponse({"success": True, "clues": clover.data.get("clues", {})})
 
 
-def _validate_candidate_arrangement(
-    source_arr, dealt_indices, current_draft=None, actor_name=""
-):
-    """Validate and normalize a 4-card candidate board. Returns (candidate, error_response)."""
-    candidate = {}
-    seen_indices = set()
-
-    for pos in POSITIONS:
-        entry = source_arr.get(pos) if isinstance(source_arr, dict) else None
-        if (
-            not isinstance(entry, dict)
-            or isinstance(entry.get("idx"), bool)
-            or not isinstance(entry.get("idx"), int)
-        ):
-            return None, JsonResponse(
-                {"error": "All four card slots must be filled."}, status=400
-            )
-        idx = entry["idx"]
-        if idx not in dealt_indices:
-            return None, JsonResponse({"error": "Invalid card in guess."}, status=400)
-        if idx in seen_indices:
-            return None, JsonResponse(
-                {"error": "Duplicate card in arrangement."}, status=400
-            )
-        seen_indices.add(idx)
-
-        rot = get_rotation(entry)
-        locked_slot = current_draft.get(pos) if current_draft else None
-        if locked_slot and locked_slot.get("locked"):
-            if idx != locked_slot["idx"] or rot != locked_slot["rotation"]:
-                return None, JsonResponse(
-                    {"error": f"Slot {pos.upper()} is locked from Attempt 1."},
-                    status=400,
-                )
-
-        candidate[pos] = {
-            "idx": idx,
-            "rotation": rot,
-            "locked": bool(locked_slot and locked_slot.get("locked")),
-            "by": str(entry.get("by") or (locked_slot or {}).get("by") or actor_name),
-        }
-    return candidate, None
-
-
 @require_POST
 @rate_limit("update_board", limit=120, window_seconds=60)
 def update_board(request, code):
@@ -1441,6 +764,7 @@ def update_board(request, code):
         dealt_indices = set(cards_by_idx.keys())
         activity_text = None
         activity_pos = None
+        clear_ready_voters = True
 
         if action == "place":
             pos = body.get("pos")
@@ -1480,6 +804,7 @@ def update_board(request, code):
                 "idx": idx,
                 "rotation": final_rot,
                 "locked": False,
+                "pinned": False,
                 "by": player.name,
             }
             card_label = cards_by_idx[idx]["words"][0]
@@ -1503,6 +828,24 @@ def update_board(request, code):
             arrow = "↻" if delta >= 0 else "↺"
             activity_text = f"rotated {pos.upper()} {arrow}"
             activity_pos = pos
+
+        elif action == "pin":
+            pos = body.get("pos")
+            if pos not in POSITIONS:
+                return JsonResponse({"error": "Invalid position."}, status=400)
+            slot = board[pos]
+            if not slot:
+                return JsonResponse({"error": "No card in that slot."}, status=400)
+            if slot.get("locked"):
+                return JsonResponse(
+                    {"error": "Cannot pin a locked card."}, status=400
+                )
+            new_pinned = not bool(slot.get("pinned", False))
+            slot["pinned"] = new_pinned
+            slot["by"] = player.name
+            activity_text = f"{'pinned' if new_pinned else 'unpinned'} {pos.upper()}"
+            activity_pos = pos
+            clear_ready_voters = False
 
         elif action == "remove":
             pos = body.get("pos")
@@ -1536,10 +879,19 @@ def update_board(request, code):
             activity_pos = to_pos
 
         elif action == "clear":
+            include_pinned = bool(body.get("include_pinned", False))
+            kept_pinned = False
             for pos in POSITIONS:
-                if board[pos] and not board[pos].get("locked"):
-                    board[pos] = None
-            activity_text = "cleared unlocked slots"
+                slot = board[pos]
+                if not slot or slot.get("locked"):
+                    continue
+                if slot.get("pinned") and not include_pinned:
+                    kept_pinned = True
+                    continue
+                board[pos] = None
+            activity_text = (
+                "cleared unpinned slots" if kept_pinned else "cleared unlocked slots"
+            )
 
         elif action == "restore":
             target_board = body.get("board")
@@ -1568,9 +920,12 @@ def update_board(request, code):
                     return JsonResponse(
                         {"error": "Invalid or duplicate card in restore."}, status=400
                     )
-                # Reject moving a locked card out of its locked slot
                 for k_locked in POSITIONS:
-                    if board.get(k_locked) and board[k_locked].get("locked") and board[k_locked]["idx"] == idx:
+                    if (
+                        board.get(k_locked)
+                        and board[k_locked].get("locked")
+                        and board[k_locked]["idx"] == idx
+                    ):
                         return JsonResponse(
                             {"error": "Cannot move a locked card."}, status=400
                         )
@@ -1579,6 +934,7 @@ def update_board(request, code):
                     "idx": idx,
                     "rotation": get_rotation(entry),
                     "locked": False,
+                    "pinned": bool(entry.get("pinned", False)),
                     "by": player.name,
                 }
             board = restored
@@ -1589,17 +945,13 @@ def update_board(request, code):
 
         clover.draft_board = board
         clover.board_version += 1
-        clover.ready_voters = []
+        update_fields = ["draft_board", "board_version", "activity_log"]
+        if clear_ready_voters:
+            clover.ready_voters = []
+            update_fields.append("ready_voters")
         if activity_text:
             append_activity(clover, player.name, activity_text, pos=activity_pos)
-        clover.save(
-            update_fields=[
-                "draft_board",
-                "board_version",
-                "activity_log",
-                "ready_voters",
-            ]
-        )
+        clover.save(update_fields=update_fields)
 
     return JsonResponse(
         {
@@ -1607,7 +959,7 @@ def update_board(request, code):
             "board_version": clover.board_version,
             "draft_board": board,
             "activity_log": clover.activity_log,
-            "ready_voters": [],
+            "ready_voters": clover.ready_voters or [],
         }
     )
 
@@ -1756,6 +1108,8 @@ def submit_guess(request, code):
             if err_resp is not None:
                 return err_resp
 
+            from ..game_logic import evaluate_arrangement
+
             correct_positions, wrong_positions = evaluate_arrangement(
                 candidate, clover.data["arrangement"]
             )
@@ -1869,17 +1223,71 @@ def play_again(request, code):
         room.status = Room.STATUS_LOBBY
         room.current_clover_index = 0
         room.writing_started_at = None
+        room.recent_reactions = []
         room.round_number += 1
         room.save(
             update_fields=[
                 "status",
                 "current_clover_index",
                 "writing_started_at",
+                "recent_reactions",
                 "round_number",
             ]
         )
 
     return JsonResponse({"success": True, "round_number": room.round_number})
+
+
+@require_POST
+@rate_limit("react", limit=30, window_seconds=60)
+def send_reaction(request, code):
+    try:
+        room = get_room_or_json404(code)
+    except Http404:
+        return JsonResponse({"error": "Room not found."}, status=404)
+
+    try:
+        body = json.loads(request.body or "{}")
+    except (json.JSONDecodeError, ValueError):
+        return JsonResponse({"error": "Invalid JSON."}, status=400)
+
+    emoji = str(body.get("emoji", "")).strip()
+    if emoji not in ALLOWED_REACTIONS:
+        return JsonResponse(
+            {"error": f"Emoji must be one of {list(ALLOWED_REACTIONS)}."},
+            status=400,
+        )
+
+    with transaction.atomic():
+        room = Room.objects.select_for_update().get(id=room.id)
+        player = get_player(request, room)
+        if not player:
+            return JsonResponse({"error": "Not in room."}, status=403)
+        if room.status == Room.STATUS_WRITING:
+            return JsonResponse(
+                {"error": "Reactions are disabled while writing clues."},
+                status=400,
+            )
+        if room.status == Room.STATUS_GUESSING:
+            clover_players = clover_players_list(room)
+            if clover_players and 0 <= room.current_clover_index < len(clover_players):
+                owner = clover_players[room.current_clover_index]
+                is_solo = room.players.filter(is_bot=False).count() == 1
+                is_spectator = (not owner.is_bot) and (player.id == owner.id) and not is_solo
+                if is_spectator:
+                    return JsonResponse(
+                        {"error": "Clover owner stays silent during guessing!"},
+                        status=403,
+                    )
+
+        room.reaction_seq += 1
+        entry = {"id": room.reaction_seq, "by": player.name, "emoji": emoji}
+        reactions = list(room.recent_reactions or [])
+        reactions.append(entry)
+        room.recent_reactions = reactions[-12:]
+        room.save(update_fields=["reaction_seq", "recent_reactions"])
+
+    return JsonResponse({"success": True, "reaction": entry})
 
 
 @require_POST
@@ -1950,24 +1358,3 @@ def kick_player(request, code, player_id):
         _remove_player_from_room(room, player_to_kick)
 
     return JsonResponse({"success": True})
-
-
-@csrf_exempt
-@require_http_methods(["GET", "POST"])
-def cleanup_cron(request):
-    secret = os.environ.get("CRON_SECRET", "")
-    auth = request.headers.get("Authorization", "")
-    if not secret or not secrets.compare_digest(auth, f"Bearer {secret}"):
-        return JsonResponse({"error": "Unauthorized"}, status=401)
-
-    try:
-        hours = int(request.GET.get("hours", "24"))
-    except ValueError:
-        hours = 24
-    hours = max(1, min(720, hours))
-    cutoff = timezone.now() - datetime.timedelta(hours=hours)
-
-    old_rooms = Room.objects.filter(created_at__lt=cutoff)
-    room_count = old_rooms.count()
-    old_rooms.delete()
-    return JsonResponse({"ok": True, "deleted_rooms": room_count})

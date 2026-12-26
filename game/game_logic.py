@@ -108,6 +108,7 @@ def normalize_draft_board(draft_board):
                 "idx": entry["idx"],
                 "rotation": get_rotation(entry),
                 "locked": bool(entry.get("locked", False)),
+                "pinned": bool(entry.get("pinned", False)),
                 "by": str(entry.get("by", "")),
             }
         else:

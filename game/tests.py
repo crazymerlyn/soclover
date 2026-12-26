@@ -1,12 +1,13 @@
 import datetime
+import json
 import os
 from unittest.mock import patch
 
-from django.core.cache import cache
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
+from game import ai_clues, views as game_views
 from game.daily_puzzles import DAILY_PUZZLES, get_daily_puzzle
 from game.game_logic import (
     clue_conflicts_with_cards,
@@ -17,7 +18,7 @@ from game.game_logic import (
     normalize_stem,
     word_at,
 )
-from game.models import Clover, Player, Room
+from game.models import Clover, DailyResult, Player, RateLimitBucket, Room
 from game.words import WORD_CARDS, WORD_PACKS, build_custom_deck
 
 
@@ -810,10 +811,32 @@ class SoCloverGameplayTests(TestCase):
         self.assertTrue(att2.json()["resolved"])
         self.assertEqual(att2.json()["score"], 4)
         self.assertIn("solution", att2.json())
+        self.assertIn("community_stats", att2.json())
+        self.assertEqual(att2.json()["community_stats"]["total_players"], 1)
+        self.assertEqual(DailyResult.objects.filter(score=4).count(), 1)
+
+        # Archive date does not write to DailyResult
+        yesterday = (datetime.date.fromisoformat(data["today"]) - datetime.timedelta(days=1)).isoformat()
+        arch_today = self.client.get(f"{reverse('daily_today')}?date={yesterday}").json()
+        self.assertTrue(arch_today["is_archive"])
+        self.assertGreaterEqual(len(arch_today["archive_dates"]), 2)
+        arch_puzzle = get_daily_puzzle(datetime.date.fromisoformat(yesterday))
+        arch_exact = {
+            p: {"idx": arch_puzzle["arrangement"][p]["card_idx"], "rotation": arch_puzzle["arrangement"][p]["rotation"]}
+            for p in ("nw", "ne", "sw", "se")
+        }
+        arch_res = self.client.post(
+            reverse("daily_check"),
+            content_type="application/json",
+            data={"date": yesterday, "attempt": 1, "arrangement": arch_exact},
+        )
+        self.assertEqual(arch_res.status_code, 200)
+        self.assertTrue(arch_res.json()["is_archive"])
+        self.assertEqual(DailyResult.objects.filter(date=yesterday).count(), 0)
 
     @override_settings(RATE_LIMIT_ENABLED=True)
     def test_rate_limit_blocks_excessive_requests(self):
-        cache.clear()
+        RateLimitBucket.objects.all().delete()
         for _ in range(30):
             r = self.client.post(
                 reverse("daily_check"),
@@ -821,9 +844,166 @@ class SoCloverGameplayTests(TestCase):
                 data={"attempt": 1},
             )
             self.assertNotEqual(r.status_code, 429)
+        self.assertEqual(RateLimitBucket.objects.count(), 1)
         blocked = self.client.post(
             reverse("daily_check"),
             content_type="application/json",
             data={"attempt": 1},
         )
         self.assertEqual(blocked.status_code, 429)
+
+        # Cleanup cron removes expired buckets
+        RateLimitBucket.objects.update(expires_at=timezone.now() - datetime.timedelta(minutes=5))
+        with patch.dict(os.environ, {"CRON_SECRET": "cron-bucket-secret"}):
+            res = self.client.get(
+                reverse("cleanup_cron"),
+                HTTP_AUTHORIZATION="Bearer cron-bucket-secret",
+            )
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.json()["deleted_rate_buckets"], 1)
+            self.assertEqual(RateLimitBucket.objects.count(), 0)
+
+    def test_soft_pin_and_clear_preserves_pinned_cards(self):
+        room, (alice_c, bob_c) = self._create_room_with_players(("Alice", "Bob"))
+        alice_c.post(reverse("start_game", args=[room.code]))
+        for c in (alice_c, bob_c):
+            c.post(
+                reverse("submit_clues", args=[room.code]),
+                content_type="application/json",
+                data={"n": "sky1", "e": "oak2", "s": "gem3", "w": "dew4"},
+            )
+        alice = Player.objects.get(room=room, name="Alice")
+        cards = alice.clover.data["cards"]
+
+        bob_c.post(
+            reverse("update_board", args=[room.code]),
+            content_type="application/json",
+            data={"action": "place", "pos": "nw", "idx": cards[0]["idx"], "rotation": 0, "clover_index": 0},
+        )
+        bob_c.post(
+            reverse("update_board", args=[room.code]),
+            content_type="application/json",
+            data={"action": "place", "pos": "ne", "idx": cards[1]["idx"], "rotation": 0, "clover_index": 0},
+        )
+        pin_res = bob_c.post(
+            reverse("update_board", args=[room.code]),
+            content_type="application/json",
+            data={"action": "pin", "pos": "nw", "clover_index": 0},
+        )
+        self.assertEqual(pin_res.status_code, 200)
+        self.assertTrue(pin_res.json()["draft_board"]["nw"]["pinned"])
+
+        # Clear without include_pinned preserves nw, clears ne
+        clr1 = bob_c.post(
+            reverse("update_board", args=[room.code]),
+            content_type="application/json",
+            data={"action": "clear", "clover_index": 0},
+        )
+        self.assertEqual(clr1.status_code, 200)
+        self.assertIsNotNone(clr1.json()["draft_board"]["nw"])
+        self.assertIsNone(clr1.json()["draft_board"]["ne"])
+
+        # Clear with include_pinned clears pinned slot too
+        clr2 = bob_c.post(
+            reverse("update_board", args=[room.code]),
+            content_type="application/json",
+            data={"action": "clear", "include_pinned": True, "clover_index": 0},
+        )
+        self.assertIsNone(clr2.json()["draft_board"]["nw"])
+
+    def test_reactions_presence_and_spectator_block(self):
+        room, (alice_c, bob_c) = self._create_room_with_players(("Alice", "Bob"))
+        # Online vs idle presence
+        alice = Player.objects.get(room=room, name="Alice")
+        alice.last_active = timezone.now() - datetime.timedelta(seconds=40)
+        alice.save(update_fields=["last_active"])
+        st_lobby = bob_c.get(reverse("get_state", args=[room.code])).json()
+        p_map = {p["name"]: p for p in st_lobby["players"]}
+        self.assertFalse(p_map["Alice"]["is_online"])
+        self.assertTrue(p_map["Bob"]["is_online"])
+
+        # Lobby reaction works; invalid emoji rejected
+        self.assertEqual(
+            bob_c.post(reverse("send_reaction", args=[room.code]), content_type="application/json", data={"emoji": "🍕"}).status_code,
+            400,
+        )
+        rx = bob_c.post(
+            reverse("send_reaction", args=[room.code]),
+            content_type="application/json",
+            data={"emoji": "🍀"},
+        )
+        self.assertEqual(rx.status_code, 200)
+        self.assertEqual(rx.json()["reaction"]["emoji"], "🍀")
+
+        alice_c.post(reverse("start_game", args=[room.code]))
+        # Disabled during writing
+        self.assertEqual(
+            bob_c.post(reverse("send_reaction", args=[room.code]), content_type="application/json", data={"emoji": "🔥"}).status_code,
+            400,
+        )
+        for c in (alice_c, bob_c):
+            c.post(
+                reverse("submit_clues", args=[room.code]),
+                content_type="application/json",
+                data={"n": "sky1", "e": "oak2", "s": "gem3", "w": "dew4"},
+            )
+
+        # In guessing turn 0 (Alice's clover): Alice is spectator -> 403, Bob -> 200
+        self.assertEqual(
+            alice_c.post(reverse("send_reaction", args=[room.code]), content_type="application/json", data={"emoji": "😂"}).status_code,
+            403,
+        )
+        self.assertEqual(
+            bob_c.post(reverse("send_reaction", args=[room.code]), content_type="application/json", data={"emoji": "😂"}).status_code,
+            200,
+        )
+
+    def test_ai_clues_optional_llm_and_fallback(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("AI_GATEWAY_API_KEY", None)
+            os.environ.pop("OPENAI_API_KEY", None)
+            self.assertIsNone(ai_clues.generate_ai_clover_for_deck(WORD_CARDS, set()))
+
+        class FakeResp:
+            def __init__(self, payload):
+                self._payload = payload
+
+            def read(self):
+                return json.dumps(self._payload).encode("utf-8")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        valid_payload = {"choices": [{"message": {"content": '{"n":"MUSE","e":"ATLAS","s":"EMBER","w":"PRISM"}'}}]}
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}):
+            with patch("game.ai_clues.urllib.request.urlopen", return_value=FakeResp(valid_payload)):
+                res = ai_clues.generate_ai_clover_for_deck(WORD_CARDS, set(), decoy_count=1)
+                self.assertIsNotNone(res)
+                data, indices = res
+                self.assertTrue(data["ai_generated"])
+                self.assertEqual(len(data["cards"]), 5)
+                self.assertEqual(len(indices), 5)
+
+            bad_payload = {"choices": [{"message": {"content": '{"n":"two words","e":"ATLAS","s":"EMBER","w":"PRISM"}'}}]}
+            with patch("game.ai_clues.urllib.request.urlopen", return_value=FakeResp(bad_payload)):
+                self.assertIsNone(ai_clues.generate_ai_clover_for_deck(WORD_CARDS, set()))
+
+    def test_pwa_manifest_og_meta_and_views_exports(self):
+        m = self.client.get(reverse("manifest_json"))
+        self.assertEqual(m.status_code, 200)
+        self.assertEqual(m["Content-Type"], "application/manifest+json")
+        self.assertEqual(json.loads(m.content)["short_name"], "So Clover")
+
+        home_invite = self.client.get(f"{reverse('home')}?code=ABCD12")
+        self.assertContains(home_invite, 'property="og:image"')
+        self.assertContains(home_invite, "Join So Clover Room ABCD12!")
+
+        daily_page = self.client.get(reverse("daily_view"))
+        self.assertContains(daily_page, "Daily Clover Challenge")
+        self.assertContains(daily_page, "clover_ui.js")
+
+        for name in game_views.__all__:
+            self.assertTrue(callable(getattr(game_views, name)))

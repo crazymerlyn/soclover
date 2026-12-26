@@ -1,4 +1,5 @@
 {% extends "game/base.html" %}
+{% load static %}
 
 {% block header_extra %}
 <span class="room-code-pill">{{ room.code }}</span>
@@ -43,7 +44,10 @@
   </div>
 
   <div class="player-list-card">
-    <h3>Players (<span id="playerCount">0</span>)</h3>
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 18px;background:var(--clover-pale);border-bottom:1px solid var(--border-soft);gap:8px;flex-wrap:wrap;">
+      <h3 style="padding:0;background:none;border:none;">Players (<span id="playerCount">0</span>)</h3>
+      <div id="lobbyReactionBar"></div>
+    </div>
     <div id="playerItems"></div>
   </div>
 
@@ -60,7 +64,9 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="{% static 'game/clover_ui.js' %}"></script>
 <script>
+const { escapeHtml, copyToClipboard, spawnFloatingReaction, renderReactionBarHtml } = window.SoCloverUI;
 const ROOM_CODE = "{{ room.code }}";
 const MY_ID = {{ player.id }};
 let isHost = {{ player.is_host|yesno:"true,false" }};
@@ -75,35 +81,29 @@ let lastSnapshotKey = '';
 let lastEtag = null;
 let lobbyPollTimer = null;
 let navigating = false;
+let lastSeenReactionId = null;
 
-function escapeHtml(str) {
-  if (!str) return '';
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;');
+function copyText(text, btnId, resetLabel) {
+  return copyToClipboard(text, btnId, resetLabel);
 }
 
-async function copyText(text, btnId, resetLabel) {
-  const btn = typeof btnId === 'string' ? document.getElementById(btnId) : btnId;
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.style.position = 'fixed';
-    ta.style.left = '-9999px';
-    document.body.appendChild(ta);
-    ta.select();
-    document.execCommand('copy');
-    document.body.removeChild(ta);
-  }
-  if (btn) {
-    btn.textContent = '✅ Copied!';
-    setTimeout(() => { btn.textContent = resetLabel; }, 2000);
-  }
+const lobbyRxBar = document.getElementById('lobbyReactionBar');
+if (lobbyRxBar) {
+  lobbyRxBar.innerHTML = renderReactionBarHtml();
+  lobbyRxBar.querySelectorAll('[data-react]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const emoji = btn.dataset.react;
+      const r = await fetch(`/api/${ROOM_CODE}/react/`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': CSRF_TOKEN },
+        body: JSON.stringify({ emoji }),
+      });
+      if (r.ok) {
+        lastEtag = null;
+        poll();
+      }
+    });
+  });
 }
 
 function copyInviteLink() {
@@ -302,9 +302,11 @@ function renderPlayers(players) {
     return `
       <div class="player-item">
         <div class="player-avatar">${avatarLetter}</div>
+        <span class="presence-dot ${p.is_online !== false ? 'online' : 'idle'}" title="${p.is_online !== false ? 'Online' : 'Idle'}"></span>
         <span style="font-weight:700;">${escapeHtml(name)}</span>
         ${p.is_host ? '<span class="badge">HOST</span>' : ''}
         ${isMe ? '<span class="badge you">YOU</span>' : ''}
+        ${p.is_online === false && !p.is_bot ? '<span class="player-idle">idle</span>' : ''}
         <div style="margin-left:auto;display:flex;align-items:center;gap:4px;">
           ${canTransfer ? `<button type="button" class="icon-mini-btn" data-transfer-id="${p.id}" data-transfer-name="${escapeHtml(name)}" title="Make ${escapeHtml(name)} host">👑</button>` : ''}
           ${canShareRejoin ? `<button type="button" class="icon-mini-btn" data-rejoin-token="${escapeHtml(p.rejoin_token)}" title="Copy rejoin link for ${escapeHtml(name)}">🔗</button>` : ''}
@@ -393,6 +395,18 @@ async function poll() {
     if (typeof d.custom_word_count === 'number') currentCustomCount = d.custom_word_count;
     if (typeof d.ai_clover_count === 'number') currentAiClovers = d.ai_clover_count;
 
+    const reactions = d.recent_reactions || [];
+    if (lastSeenReactionId === null) {
+      lastSeenReactionId = reactions.reduce((m, rx) => Math.max(m, rx.id || 0), 0);
+    } else {
+      for (const rx of reactions) {
+        if ((rx.id || 0) > lastSeenReactionId) {
+          lastSeenReactionId = rx.id;
+          spawnFloatingReaction(rx.emoji, rx.by);
+        }
+      }
+    }
+
     const key = JSON.stringify({
       isHost,
       decoy: currentDecoyCount,
@@ -402,7 +416,7 @@ async function poll() {
       customCount: currentCustomCount,
       ai: currentAiClovers,
       stats: d.session_stats,
-      players: (d.players || []).map(p => [p.id, p.name, p.is_host, p.rejoin_token || '']),
+      players: (d.players || []).map(p => [p.id, p.name, p.is_host, p.is_online, p.rejoin_token || '']),
     });
     if (key !== lastSnapshotKey) {
       lastSnapshotKey = key;

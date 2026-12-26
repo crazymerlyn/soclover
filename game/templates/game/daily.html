@@ -2,6 +2,9 @@
 {% load static %}
 
 {% block title %}Daily Clover Challenge – So Clover{% endblock %}
+{% block og_title %}Daily Clover Challenge – So Clover Online{% endblock %}
+{% block twitter_title %}Daily Clover Challenge – So Clover Online{% endblock %}
+{% block og_description %}Solve today's shared 4-leaf Daily Clover puzzle in two attempts and compare your score!{% endblock %}
 
 {% block header_extra %}
 <span class="room-code-pill">DAILY</span>
@@ -14,7 +17,10 @@
       <div style="font-weight:800;font-size:1.1rem;color:var(--clover-dark);" id="dailyTitle">Daily Clover Challenge</div>
       <div style="font-size:0.84rem;color:var(--muted);" id="dailySubtitle">Loading today's puzzle…</div>
     </div>
-    <div class="phase-pill" id="dailyPhasePill">Attempt 1 / 2</div>
+    <div class="top-bar-right">
+      <div id="dailyArchiveWrap" class="daily-toolbar"></div>
+      <div class="phase-pill" id="dailyPhasePill">Attempt 1 / 2</div>
+    </div>
   </div>
 
   <div class="section-box" id="dailyMain">
@@ -24,5 +30,6 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="{% static 'game/clover_ui.js' %}"></script>
 <script src="{% static 'game/daily.js' %}"></script>
 {% endblock %}

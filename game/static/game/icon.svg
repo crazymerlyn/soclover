@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#144d2a"/>
+      <stop offset="100%" stop-color="#257d47"/>
+    </linearGradient>
+    <linearGradient id="leaf" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#7ef0a6"/>
+      <stop offset="100%" stop-color="#2e9d58"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <g transform="translate(256,246)">
+    <circle cx="0" cy="-102" r="78" fill="url(#leaf)"/>
+    <circle cx="102" cy="0" r="78" fill="url(#leaf)"/>
+    <circle cx="0" cy="102" r="78" fill="url(#leaf)"/>
+    <circle cx="-102" cy="0" r="78" fill="url(#leaf)"/>
+    <rect x="-86" y="-86" width="172" height="172" rx="28" fill="#fffdf7" stroke="#d9cfa8" stroke-width="10"/>
+    <line x1="0" y1="-80" x2="0" y2="80" stroke="#1f6f3e" stroke-width="6" opacity="0.35"/>
+    <line x1="-80" y1="0" x2="80" y2="0" stroke="#1f6f3e" stroke-width="6" opacity="0.35"/>
+    <circle cx="0" cy="0" r="18" fill="#144d2a"/>
+    <path d="M0 112 Q-8 168 -42 198" stroke="#7ef0a6" stroke-width="18" stroke-linecap="round" fill="none"/>
+  </g>
+</svg>
