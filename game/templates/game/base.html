@@ -16,6 +16,7 @@
     <h1>So Clover</h1>
   </a>
   <div class="header-actions">
+    <button type="button" id="soundToggleBtn" class="btn-header" onclick="toggleSound()" title="Toggle sound effects">🔊</button>
     <button type="button" class="btn-header" onclick="openRulesModal()">? Rules</button>
     {% block header_extra %}{% endblock %}
   </div>
@@ -33,15 +34,15 @@
     </div>
     <div class="rules-step">
       <strong>1. Write Clues (Secretly)</strong><br>
-      Each player gets 4 keyword cards arranged in a 2×2 clover. Write <strong>one single-word clue</strong> on each outer edge (N, E, S, W) that connects the two words facing that edge. You cannot use any word printed on your cards!
+      Each player gets 4 keyword cards arranged in a 2×2 clover. Write <strong>one single-word clue</strong> on each outer edge (N, E, S, W) that connects the two words facing that edge. You cannot use any card word or its plural/stem variant!
     </div>
     <div class="rules-step">
-      <strong>2. Solve Clovers Together (Co-op)</strong><br>
-      Take turns revealing each player's clues plus their 4 cards and decoy card(s) (1 standard, 2 hard). The clover owner stays silent while everyone else collaborates to place and <strong>rotate cards 90°</strong> onto the board.
+      <strong>2. Solve Clovers Together (or Compete)</strong><br>
+      Take turns revealing each player's clues plus their 4 cards and decoy card(s). In <strong>Official Co-op</strong>, the owner stays silent while teammates collaborate live to place and <strong>rotate cards 90°</strong>. (Hosts can also pick <strong>Competitive</strong> mode for independent guesses.)
     </div>
     <div class="rules-step">
-      <strong>3. Official 2-Attempt Scoring</strong><br>
-      <strong>Attempt 1:</strong> If all 4 cards and rotations are exact, earn the full <strong>6 points</strong>! Otherwise, correct cards lock in place and wrong cards return to the pool for a second try.<br>
+      <strong>3. Official 2-Attempt Scoring (Co-op)</strong><br>
+      <strong>Attempt 1:</strong> If all 4 cards and rotations are exact, earn the full <strong>6 points</strong>! Otherwise, exact cards lock in place and wrong cards return to the pool for a second try.<br>
       <strong>Attempt 2:</strong> Earn <strong>1 point</strong> per correctly placed and oriented card (max 4 points).
     </div>
     <div class="rules-step">
@@ -56,11 +57,67 @@
 
 <script>
 const CSRF_TOKEN = "{{ csrf_token }}";
+
 function openRulesModal() { document.getElementById('rulesModal').classList.add('open'); }
 function closeRulesModal() { document.getElementById('rulesModal').classList.remove('open'); }
 document.addEventListener('keydown', function(e) {
   if (e.key === 'Escape') closeRulesModal();
 });
+
+window.SoCloverAudio = (() => {
+  let muted = localStorage.getItem('soclover_sound') === 'off';
+  let ctx = null;
+
+  function syncBtn() {
+    const btn = document.getElementById('soundToggleBtn');
+    if (btn) btn.textContent = muted ? '🔇' : '🔊';
+  }
+
+  function tone(freq, duration = 0.08, type = 'sine', gainVal = 0.08, delay = 0) {
+    if (muted) return;
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      if (!ctx) ctx = new AudioCtx();
+      if (ctx.state === 'suspended') ctx.resume();
+      const now = ctx.currentTime + delay;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now);
+      gain.gain.setValueAtTime(gainVal, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + duration);
+    } catch {
+      // Ignore audio errors when blocked
+    }
+  }
+
+  syncBtn();
+  return {
+    toggle() {
+      muted = !muted;
+      localStorage.setItem('soclover_sound', muted ? 'off' : 'on');
+      syncBtn();
+    },
+    playPlace() { tone(440, 0.07, 'triangle', 0.08); },
+    playRotate() { tone(560, 0.05, 'sine', 0.06); },
+    playPartial() { tone(392, 0.10, 'triangle', 0.08, 0); tone(494, 0.12, 'triangle', 0.08, 0.09); },
+    playSuccess() {
+      tone(523.25, 0.11, 'triangle', 0.09, 0);
+      tone(659.25, 0.11, 'triangle', 0.09, 0.09);
+      tone(783.99, 0.18, 'triangle', 0.09, 0.18);
+    },
+    playTimerDone() {
+      tone(587.33, 0.12, 'sine', 0.08, 0);
+      tone(440.00, 0.18, 'sine', 0.08, 0.13);
+    },
+  };
+})();
+function toggleSound() { window.SoCloverAudio.toggle(); }
 </script>
 {% block scripts %}{% endblock %}
 </body>

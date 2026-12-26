@@ -5,8 +5,16 @@ from .models import Room, Player, Clover, Guess
 
 @admin.register(Room)
 class RoomAdmin(admin.ModelAdmin):
-    list_display = ("code", "status", "decoy_count", "round_number", "created_at")
-    list_filter = ("status",)
+    list_display = (
+        "code",
+        "status",
+        "game_mode",
+        "decoy_count",
+        "writing_timer_seconds",
+        "round_number",
+        "created_at",
+    )
+    list_filter = ("status", "game_mode")
     search_fields = ("code",)
 
 

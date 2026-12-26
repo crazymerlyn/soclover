@@ -1,6 +1,6 @@
 # 🍀 So Clover Online
 
-An online cooperative implementation of the **So Clover!** board game built with Django + vanilla JavaScript, ready for local play or Vercel + PostgreSQL deployment.
+An online implementation of the **So Clover!** board game built with Django + vanilla JavaScript, deployed on Vercel with PostgreSQL.
 
 ## Quick Start
 
@@ -18,65 +18,45 @@ python manage.py runserver
 # 2. Open http://localhost:8000 in your browser
 ```
 
-For local multiplayer on the same network:
+For end-to-end headless browser tests (requires Chrome + `requirements-dev.txt`):
 ```bash
-python manage.py runserver 0.0.0.0:8000
+./venv/bin/pip install -r requirements-dev.txt
+./venv/bin/python manage.py test game.tests --verbosity=2
+./venv/bin/python manage.py test game.e2e_tests --verbosity=2
 ```
 
 ---
 
-## How to Play (Official Cooperative Rules)
+## How to Play
 
-### 1. Lobby & Setup
-1. One player creates a room and shares the 6-letter room code or invite link (`/?code=XXXXXX`).
-2. The host selects the difficulty (**0, 1, or 2 decoy cards**; 1 decoy is official standard).
-3. Any player clicks **Start Game** (supports 2–8 players, plus solo practice).
+### 1. Lobby & Settings
+1. Create a room and share the 6-letter code or invite link (`/?code=XXXXXX`).
+2. The host can choose:
+   - **Mode:** **Official Co-op** (shared live board, 2 attempts, team score) or **Competitive** (independent guesses, individual leaderboard).
+   - **Decoy Cards:** `0` (Easy), `1` (Official Standard), or `2` (Expert).
+   - **Writing Timer:** `Off`, `2 min`, `3 min`, or `5 min`.
+3. Players can bookmark their **My Rejoin Link** (`/room/<CODE>/rejoin/<TOKEN>/`) in case they disconnect.
 
 ### 2. Writing Phase ✏️
-Each player secretly receives a **4-leaf clover** board with 4 randomly oriented keyword cards in the `NW / NE / SW / SE` slots. Each card has 4 unrelated words on its edges.
+Each player secretly receives 4 cards in a `2×2` clover (`NW / NE / SW / SE`). Across rounds in the same room, previously dealt cards are tracked so players get fresh cards.
+- Write **one single-word clue** on each outer leaf (`N`, `E`, `S`, `W`).
+- Clues cannot match any card word or simple plural/stem variant on your clover.
+- Typed clues auto-save locally in `localStorage`, and submitted clues can be reopened via **Edit Clues** while others are still writing.
 
-- Write **one single-word clue** on each outer leaf (`N`, `E`, `S`, `W`) linking the two words facing that edge.
-- You cannot use any word printed on your 4 cards as a clue.
-- Once everyone submits, guessing begins!
+### 3. Guessing & Scoring 🔍
+- **Official Co-op:** The clover owner watches silently (with optional secret solution peek) while teammates collaborate live via click, tap-to-swap, desktop drag-and-drop, or touch drag-and-drop, rotating cards 90° (`↺ / ↻` or `R` / `Shift+R`).
+  - **Attempt 1:** Exact 4/4 match earns **6 points**! Otherwise exact cards lock in (`✓`) and wrong cards return to the pool.
+  - **Attempt 2:** Earn **1 point** per exact card (max 4 points).
+- **Competitive:** Everyone guesses privately on their own board (1 point per exact card) and compares scores on the leaderboard.
 
-### 3. Collaborative Guessing Phase 🔍
-Take turns solving each player's clover together:
-1. The clover's owner is the **Spectator** (stays silent and watches the live board; can optionally peek at their own solution).
-2. Everyone else collaborates on the **shared live board** using the 4 clue words and the shuffled card pool (`4` real cards + `0/1/2` decoys).
-3. **Click** or **drag & drop** cards onto slots, swap cards between slots, and rotate any unlocked card **90°** (`↺ / ↻` buttons or `R` / `Shift+R`).
-4. **Attempt 1:** Solve all 4 cards and rotations on the first try to earn the full **6 points**! If not, exact cards lock in place (`✓`) and wrong cards return to the pool.
-5. **Attempt 2:** Fix the remaining slots to earn **1 point** per exact card (max 4 points).
-
-### 4. Team Score & Play Again 🏆
-After all clovers are solved, compare your **Team Score** (`max = 6 × number of clovers`) and see your team rank. The host can click **Play Again** to return everyone (including late-joining visitors) to the lobby for another round.
+### 4. Final Scoreboard & Play Again 🏆
+Share a Wordle-style summary via **Copy Results**, or click **Play Again** to return everyone to the lobby for the next round.
 
 ---
 
-## Architecture
+## Architecture & Operations
 
-```
-soclover/
-├── manage.py
-├── requirements.txt
-├── setup.sh
-├── vercel.json
-├── soclover/               ← Django project config & WSGI
-│   ├── settings.py
-│   ├── urls.py
-│   └── wsgi.py
-└── game/
-    ├── game_logic.py       ← Pure 4-way rotation, evaluation & team rank logic
-    ├── models.py           ← Room, Player, Clover, Guess (legacy)
-    ├── views.py            ← Pages & JSON API endpoints
-    ├── urls.py
-    ├── words.py            ← 160 cards (640 unique unrelated words)
-    ├── tests.py
-    ├── static/game/
-    │   ├── soclover.css    ← Tabletop 4-leaf clover styling
-    │   └── game.js         ← Polling, drag/drop, rotation & co-op board sync
-    └── templates/game/
-        ├── base.html
-        ├── home.html
-        ├── lobby.html
-        └── game.html
-```
+- `game/words.py` — 220 curated cards (880 strictly unique everyday single words).
+- `game/game_logic.py` — Pure 4-way rotation math, stem/plural clue checks, evaluation, activity log, and team rank tiers.
+- `game/views.py` — ETag/`304 Not Modified` polling, throttled `last_active` writes, lock-free healthy host checks, Co-op/Competitive endpoints, session rejoin, and `/api/cron/cleanup/` (secured with `CRON_SECRET`).
+- `vercel.json` — Vercel Django config + daily cleanup schedule (`0 4 * * *` → `/api/cron/cleanup/`).

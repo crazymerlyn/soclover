@@ -29,6 +29,7 @@ body {
   min-height: 100vh;
   color: var(--ink);
   line-height: 1.45;
+  overflow-x: hidden;
 }
 
 /* ── Header ── */
@@ -38,7 +39,7 @@ body {
   padding: 12px 20px;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   box-shadow: 0 3px 12px rgba(0, 0, 0, 0.16);
 }
 .brand-link {
@@ -57,7 +58,7 @@ body {
   margin-left: auto;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 .room-code-pill {
   background: rgba(255, 255, 255, 0.18);
@@ -200,7 +201,7 @@ main {
 .code-input { flex: 1; text-transform: uppercase; letter-spacing: 3px; font-weight: 700; text-align: center; }
 
 /* ── Lobby ── */
-.lobby-wrap { max-width: 560px; margin: 0 auto; }
+.lobby-wrap { max-width: 600px; margin: 0 auto; }
 .share-box {
   background: var(--surface);
   border-radius: var(--radius);
@@ -220,22 +221,32 @@ main {
   color: var(--clover);
 }
 .share-buttons { display: flex; gap: 8px; flex-wrap: wrap; }
-.decoy-options { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.setting-group { margin-top: 14px; }
+.setting-group:first-child { margin-top: 0; }
+.setting-label {
+  font-size: 0.82rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.decoy-options { display: flex; gap: 8px; flex-wrap: wrap; }
 .decoy-btn {
   flex: 1;
-  min-width: 110px;
-  padding: 10px 12px;
+  min-width: 100px;
+  padding: 9px 10px;
   border: 2px solid #d5cfc0;
   border-radius: 10px;
   background: #fff;
   cursor: pointer;
   text-align: center;
   font-weight: 700;
-  font-size: 0.86rem;
+  font-size: 0.84rem;
   color: var(--ink);
   transition: all 0.15s;
 }
-.decoy-btn small { display: block; font-weight: 500; color: var(--muted); font-size: 0.74rem; margin-top: 2px; }
+.decoy-btn small { display: block; font-weight: 500; color: var(--muted); font-size: 0.72rem; margin-top: 2px; }
 .decoy-btn.active {
   border-color: var(--clover);
   background: var(--clover-pale);
@@ -260,7 +271,7 @@ main {
   align-items: center;
   padding: 11px 18px;
   border-bottom: 1px solid #f0ede5;
-  gap: 10px;
+  gap: 8px;
 }
 .player-item:last-child { border-bottom: none; }
 .player-avatar {
@@ -289,6 +300,7 @@ main {
   box-shadow: var(--shadow-sm);
   margin-bottom: 18px;
 }
+.top-bar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .phase-pill {
   background: var(--clover);
   color: #fff;
@@ -297,13 +309,26 @@ main {
   padding: 6px 14px;
   border-radius: 999px;
 }
+.timer-pill {
+  background: #fff8e1;
+  border: 1.5px solid #e6c667;
+  color: #7a5200;
+  font-size: 0.84rem;
+  font-weight: 800;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+}
+.timer-pill.timer-warn { background: var(--red-pale); border-color: #ef9a9a; color: var(--red); }
+.timer-pill.timer-expired { background: var(--red); border-color: var(--red); color: #fff; }
+
 .game-layout {
   display: flex;
   gap: 20px;
   align-items: flex-start;
 }
 .main-area { flex: 1; min-width: 0; }
-.sidebar { width: 260px; flex-shrink: 0; }
+.sidebar { width: 270px; flex-shrink: 0; }
 .sidebar-section {
   background: var(--surface);
   border-radius: var(--radius);
@@ -330,8 +355,17 @@ main {
 .sp-dot { width: 10px; height: 10px; border-radius: 50%; background: #d1cdc2; flex-shrink: 0; }
 .sp-dot.done { background: #22c55e; }
 .sp-dot.active { background: var(--gold); box-shadow: 0 0 0 3px rgba(217, 145, 22, 0.25); }
+.icon-mini-btn {
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+  font-size: 0.86rem;
+  color: var(--muted);
+}
+.icon-mini-btn:hover { background: #f3f0e7; color: var(--ink); }
 .kick-btn {
-  margin-left: auto;
   background: none;
   border: none;
   color: var(--red);
@@ -342,10 +376,22 @@ main {
 }
 .kick-btn:hover { background: var(--red-pale); }
 
+/* ── Live Activity Feed ── */
+.activity-list { list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.activity-item {
+  font-size: 0.8rem;
+  color: var(--ink);
+  background: #f8f6ef;
+  border-left: 3px solid var(--clover-light);
+  border-radius: 6px;
+  padding: 5px 8px;
+}
+.activity-item strong { color: var(--clover-dark); }
+
 /* ── Tabletop 4-Leaf Clover Board ── */
 .clover-board {
   display: grid;
-  grid-template-columns: minmax(92px, 126px) minmax(248px, 340px) minmax(92px, 126px);
+  grid-template-columns: minmax(98px, 130px) minmax(252px, 348px) minmax(98px, 130px);
   grid-template-rows: auto auto auto;
   gap: 10px;
   justify-content: center;
@@ -355,7 +401,7 @@ main {
   background: radial-gradient(circle at center, #257d47 0%, var(--clover) 70%, var(--clover-dark) 100%);
   border-radius: 26px;
   box-shadow: inset 0 2px 10px rgba(255, 255, 255, 0.14), 0 10px 26px rgba(17, 63, 34, 0.22);
-  max-width: 640px;
+  max-width: 650px;
 }
 .clue-n { grid-column: 2; grid-row: 1; }
 .clue-w { grid-column: 1; grid-row: 2; }
@@ -424,7 +470,7 @@ main {
   border: 1.5px solid #e0c878;
   background: #fff;
   border-radius: 7px;
-  padding: 6px 6px;
+  padding: 6px;
   text-align: center;
   font-weight: 800;
   font-size: 0.86rem;
@@ -465,8 +511,8 @@ main {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  color: rgba(255, 255, 255, 0.82);
-  font-size: 0.72rem;
+  color: rgba(255, 255, 255, 0.86);
+  font-size: 0.74rem;
   font-weight: 700;
   cursor: pointer;
   transition: background 0.15s, border-color 0.15s, transform 0.12s;
@@ -492,11 +538,17 @@ main {
   grid-template-rows: 22px 1fr 22px;
   padding: 4px;
   user-select: none;
+  touch-action: none;
   transition: border-color 0.15s, box-shadow 0.15s, transform 0.12s;
 }
 .clover-card.interactive { cursor: grab; }
 .clover-card.interactive:hover { border-color: var(--gold); }
 .clover-card.drag-over { box-shadow: 0 0 0 3px #fde047; }
+.clover-card.slot-selected {
+  border-color: var(--gold);
+  background: #fffbeb;
+  box-shadow: 0 0 0 3px rgba(217, 145, 22, 0.45);
+}
 .clover-card.is-locked {
   border-color: #16a34a;
   background: #f2fbf5;
@@ -509,11 +561,27 @@ main {
   box-shadow: 0 0 0 2px rgba(198, 40, 40, 0.30);
 }
 
+@keyframes spinCW {
+  from { transform: rotate(-90deg) scale(0.96); }
+  to { transform: rotate(0deg) scale(1); }
+}
+@keyframes spinCCW {
+  from { transform: rotate(90deg) scale(0.96); }
+  to { transform: rotate(0deg) scale(1); }
+}
+@keyframes slotPulse {
+  0% { box-shadow: 0 0 0 0 rgba(250, 204, 21, 0.75); }
+  100% { box-shadow: 0 0 0 12px rgba(250, 204, 21, 0); }
+}
+.clover-card.spin-cw { animation: spinCW 0.22s ease-out; }
+.clover-card.spin-ccw { animation: spinCCW 0.22s ease-out; }
+.clover-card.slot-pulse { animation: slotPulse 0.65s ease-out; }
+
 .cw {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 0.62rem;
+  font-size: 0.64rem;
   font-weight: 800;
   text-transform: uppercase;
   letter-spacing: 0.3px;
@@ -549,7 +617,7 @@ main {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 3px;
   position: relative;
 }
 .card-hole {
@@ -601,11 +669,11 @@ main {
   white-space: nowrap;
 }
 
-/* ── Card Pool ── */
+/* ── Card Pool & Touch Ghost ── */
 .card-pool {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: 10px;
   justify-content: center;
   padding: 12px;
   background: #f8f6ef;
@@ -625,9 +693,10 @@ main {
   grid-template-rows: 20px 1fr 20px;
   padding: 4px;
   cursor: pointer;
+  touch-action: none;
   transition: transform 0.12s, border-color 0.15s, box-shadow 0.15s;
 }
-.pool-card .cw { font-size: 0.56rem; color: var(--ink); }
+.pool-card .cw { font-size: 0.58rem; color: var(--ink); }
 .pool-card:hover:not(.placed) { transform: translateY(-2px); border-color: var(--clover-light); }
 .pool-card.selected {
   border-color: var(--clover);
@@ -635,6 +704,39 @@ main {
   box-shadow: 0 0 0 3px rgba(31, 111, 62, 0.25);
 }
 .pool-card.placed { opacity: 0.3; cursor: default; transform: none; }
+
+.touch-ghost {
+  position: fixed;
+  width: 96px;
+  height: 96px;
+  pointer-events: none;
+  z-index: 1500;
+  opacity: 0.92;
+  transform: translate(-50%, -50%) scale(1.06);
+  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.28);
+}
+
+/* ── Confetti ── */
+.confetti-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 1600;
+}
+.confetti-piece {
+  position: absolute;
+  top: -14px;
+  width: 10px;
+  height: 14px;
+  border-radius: 2px;
+  animation: confettiFall 2.6s cubic-bezier(0.25, 0.46, 0.45, 0.94) forwards;
+}
+@keyframes confettiFall {
+  0% { transform: translateY(0) rotate(0deg); opacity: 1; }
+  85% { opacity: 1; }
+  100% { transform: translateY(105vh) rotate(680deg); opacity: 0; }
+}
 
 /* ── Attempt Banner & Results ── */
 .attempt-banner {
@@ -698,7 +800,7 @@ main {
   grid-template-columns: 18px 1fr 18px;
   grid-template-rows: 18px 1fr 18px;
 }
-.clover-board.compact .cw { font-size: 0.52rem; }
+.clover-board.compact .cw { font-size: 0.54rem; }
 .clover-board.compact .clue-leaf { padding: 5px 6px; }
 .clover-board.compact .clue-display { font-size: 0.76rem; }
 .clover-board.compact .clue-words-pair { font-size: 0.58rem; }
@@ -785,24 +887,36 @@ main {
   .game-layout { flex-direction: column; }
   .sidebar { width: 100%; }
 }
-@media (max-width: 560px) {
-  main { padding: 14px 10px 32px; }
-  .section-box, .card-panel { padding: 14px; }
-  .clover-board {
-    grid-template-columns: 74px minmax(186px, 1fr) 74px;
-    gap: 6px;
-    padding: 8px;
+@media (max-width: 600px) {
+  main { padding: 12px 10px 32px; }
+  .section-box, .card-panel { padding: 12px; }
+  .site-header { padding: 10px 12px; }
+  .brand-link h1 { font-size: 1.15rem; }
+
+  /* Stack outer clue leaves cleanly so the 2x2 card mat uses full mobile width */
+  .clover-board, .clover-board.compact {
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: auto auto auto auto;
+    gap: 8px;
+    padding: 10px;
+    border-radius: 18px;
   }
-  .clover-mat { gap: 5px; padding: 5px; }
+  .clue-n { grid-column: 1 / 3; grid-row: 1; }
+  .clover-mat { grid-column: 1 / 3; grid-row: 2; gap: 6px; padding: 6px; }
+  .clue-w { grid-column: 1; grid-row: 3; }
+  .clue-e { grid-column: 2; grid-row: 3; }
+  .clue-s { grid-column: 1 / 3; grid-row: 4; }
+
   .clover-card {
-    grid-template-columns: 16px 1fr 16px;
-    grid-template-rows: 16px 1fr 16px;
-    padding: 2px;
+    grid-template-columns: 20px 1fr 20px;
+    grid-template-rows: 20px 1fr 20px;
+    padding: 3px;
   }
-  .cw { font-size: 0.50rem; }
-  .clue-leaf { padding: 5px 4px; }
-  .clue-input { font-size: 0.74rem; padding: 4px; }
-  .clue-words-pair { font-size: 0.58rem; }
-  .mini-btn { width: 22px; height: 22px; font-size: 0.72rem; }
-  .pool-card { width: 98px; height: 98px; }
+  .cw { font-size: 0.68rem; }
+  .clue-leaf { padding: 6px 8px; }
+  .clue-input { font-size: 0.84rem; padding: 6px; }
+  .clue-words-pair { font-size: 0.66rem; }
+  .mini-btn { width: 26px; height: 26px; font-size: 0.82rem; }
+  .pool-card { width: 104px; height: 104px; }
+  .pool-card .cw { font-size: 0.62rem; }
 }

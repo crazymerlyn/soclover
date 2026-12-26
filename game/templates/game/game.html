@@ -11,13 +11,17 @@
 <div id="gameRoot"
      data-room-code="{{ room.code }}"
      data-my-id="{{ player.id }}"
-     data-is-host="{{ player.is_host|yesno:'true,false' }}">
+     data-is-host="{{ player.is_host|yesno:'true,false' }}"
+     data-rejoin-token="{{ player.rejoin_token }}">
   <div class="top-bar">
     <div>
       <div style="font-weight:800;font-size:1.05rem;color:var(--clover-dark);" id="topRoomLabel">Room {{ room.code }}</div>
       <div style="font-size:0.84rem;color:var(--muted);" id="playerNameLabel">{{ player.name }}</div>
     </div>
-    <div class="phase-pill" id="phaseLabel">Loading…</div>
+    <div class="top-bar-right">
+      <div class="timer-pill" id="timerPill" style="display:none;"></div>
+      <div class="phase-pill" id="phaseLabel">Loading…</div>
+    </div>
   </div>
 
   <div class="game-layout">
@@ -26,13 +30,17 @@
     </div>
     <aside class="sidebar">
       <div class="sidebar-section" id="teamScoreCard">
-        <h4>Team Score</h4>
+        <h4 id="scoreCardTitle">Team Score</h4>
         <div style="font-size:1.6rem;font-weight:900;color:var(--clover);" id="teamScoreVal">0 / 0</div>
         <div style="font-size:0.78rem;color:var(--muted);" id="roundMeta">Round {{ room.round_number }}</div>
       </div>
       <div id="sidebarExtra"></div>
+      <div id="activityBox"></div>
       <div class="sidebar-section">
-        <h4>Players</h4>
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+          <h4 style="margin-bottom:0;">Players</h4>
+          <button type="button" id="copyMyRejoinBtn" class="btn btn-ghost btn-sm" style="min-height:26px;padding:2px 8px;font-size:0.72rem;" title="Copy your personal rejoin link">🔑 Rejoin Link</button>
+        </div>
         <div id="playerList"></div>
       </div>
     </aside>

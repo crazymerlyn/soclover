@@ -1,5 +1,12 @@
 {
   "framework": "django",
+  "schedules": {
+    "cleanup-rooms": {
+      "schedule": "0 4 * * *",
+      "path": "/api/cron/cleanup/",
+      "requestMethod": "GET"
+    }
+  },
   "headers": [
     {
       "source": "/(.*)",

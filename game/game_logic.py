@@ -1,4 +1,6 @@
-"""Pure game logic for official cooperative So Clover! rules."""
+"""Pure game logic for official cooperative and competitive So Clover! rules."""
+
+import re
 
 POSITIONS = ("nw", "ne", "sw", "se")
 EDGES = ("n", "e", "s", "w")
@@ -41,6 +43,53 @@ def all_clover_words(arrangement):
         for w in card.get("words", ()):
             out.add(str(w).strip().upper())
     return out
+
+
+def normalize_stem(word):
+    """Normalize a single word to an uppercase alphanumeric stem for conflict checks."""
+    clean = re.sub(r"[^A-Z]", "", str(word).strip().upper())
+    if len(clean) <= 3:
+        return clean
+    if clean.endswith("IES") and len(clean) > 4:
+        return clean[:-3] + "Y"
+    if clean.endswith(("CHES", "SHES", "XES", "ZES", "SES", "OES")) and len(clean) >= 5:
+        return clean[:-2]
+    if clean.endswith("S") and not clean.endswith("SS") and len(clean) > 4:
+        return clean[:-1]
+    if clean.endswith("ING") and len(clean) > 6:
+        return clean[:-3]
+    if clean.endswith("ED") and len(clean) > 5:
+        return clean[:-2]
+    return clean
+
+
+def clue_conflicts_with_cards(clue, arrangement):
+    """Return conflicting card word if clue matches a card word or its simple stem/plural."""
+    raw = str(clue).strip().upper()
+    alpha = re.sub(r"[^A-Z]", "", raw)
+    clue_stem = normalize_stem(raw)
+    for card_word in sorted(all_clover_words(arrangement)):
+        card_alpha = re.sub(r"[^A-Z]", "", card_word)
+        if raw == card_word or (alpha and alpha == card_alpha):
+            return card_word
+        card_stem = normalize_stem(card_word)
+        if len(clue_stem) >= 4 and len(card_stem) >= 4 and clue_stem == card_stem:
+            return card_word
+    return None
+
+
+def append_activity(clover, actor_name, text, pos=None):
+    """Append a concise live-board activity item, capped at the most recent 8 events."""
+    log = list(clover.activity_log or [])
+    log.append(
+        {
+            "id": clover.board_version,
+            "by": actor_name,
+            "text": text,
+            "pos": pos,
+        }
+    )
+    clover.activity_log = log[-8:]
 
 
 def empty_draft_board():

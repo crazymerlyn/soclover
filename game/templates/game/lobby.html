@@ -19,13 +19,13 @@
     <div class="share-buttons">
       <button type="button" id="copyCodeBtn" class="btn btn-outline btn-sm" onclick="copyText('{{ room.code }}', 'copyCodeBtn', '📋 Copy Code')">📋 Copy Code</button>
       <button type="button" id="copyLinkBtn" class="btn btn-green btn-sm" onclick="copyInviteLink()">🔗 Copy Invite Link</button>
+      <button type="button" id="copyMyRejoinBtn" class="btn btn-ghost btn-sm" onclick="copyMyRejoinLink()">🔑 My Rejoin Link</button>
     </div>
   </div>
 
   <div class="section-box">
-    <h3 style="margin-bottom:4px;">Difficulty — Decoy Cards</h3>
-    <p style="font-size:0.84rem;color:var(--muted);">Extra decoy cards mixed into the pool during guessing.</p>
-    <div id="decoyContainer" class="decoy-options"></div>
+    <h3 style="margin-bottom:8px;">Game Settings</h3>
+    <div id="settingsContainer"></div>
   </div>
 
   <div class="player-list-card">
@@ -47,8 +47,12 @@
 const ROOM_CODE = "{{ room.code }}";
 const MY_ID = {{ player.id }};
 let isHost = {{ player.is_host|yesno:"true,false" }};
+let myRejoinToken = "{{ player.rejoin_token }}";
 let currentDecoyCount = {{ room.decoy_count }};
+let currentGameMode = "{{ room.game_mode }}";
+let currentTimerSeconds = {{ room.writing_timer_seconds }};
 let lastSnapshotKey = '';
+let lastEtag = null;
 
 function escapeHtml(str) {
   if (!str) return '';
@@ -61,7 +65,7 @@ function escapeHtml(str) {
 }
 
 async function copyText(text, btnId, resetLabel) {
-  const btn = document.getElementById(btnId);
+  const btn = typeof btnId === 'string' ? document.getElementById(btnId) : btnId;
   try {
     await navigator.clipboard.writeText(text);
   } catch {
@@ -85,36 +89,76 @@ function copyInviteLink() {
   copyText(url, 'copyLinkBtn', '🔗 Copy Invite Link');
 }
 
-function renderDecoySettings() {
-  const options = [
+function copyMyRejoinLink() {
+  if (!myRejoinToken) return;
+  const url = `${window.location.origin}/room/${ROOM_CODE}/rejoin/${myRejoinToken}/`;
+  copyText(url, 'copyMyRejoinBtn', '🔑 My Rejoin Link');
+}
+
+function renderSettings() {
+  const modeOpts = [
+    { val: 'coop', title: 'Official Co-op', sub: 'Shared board · 2 attempts' },
+    { val: 'competitive', title: 'Competitive', sub: 'Individual guesses' },
+  ];
+  const decoyOpts = [
     { val: 0, title: '0 Decoys', sub: 'Easy (4 cards)' },
     { val: 1, title: '1 Decoy', sub: 'Official Standard' },
     { val: 2, title: '2 Decoys', sub: 'Expert (6 cards)' },
   ];
-  document.getElementById('decoyContainer').innerHTML = options.map(opt => {
-    const active = opt.val === currentDecoyCount;
-    if (isHost) {
-      return `<button type="button" class="decoy-btn ${active ? 'active' : ''}" onclick="setDecoyCount(${opt.val})">
-        ${opt.title}<small>${opt.sub}</small>
-      </button>`;
-    }
-    return `<div class="decoy-btn ${active ? 'active' : ''}" style="cursor:default;opacity:${active ? '1' : '0.55'};">
-      ${opt.title}<small>${opt.sub}</small>
+  const timerOpts = [
+    { val: 0, title: 'No Timer', sub: 'Relaxed' },
+    { val: 120, title: '2 Min', sub: 'Brisk' },
+    { val: 180, title: '3 Min', sub: 'Balanced' },
+    { val: 300, title: '5 Min', sub: 'Casual' },
+  ];
+
+  const renderRow = (label, opts, currentVal, field) => `
+    <div class="setting-group">
+      <div class="setting-label">${label}</div>
+      <div class="decoy-options">
+        ${opts.map(opt => {
+          const active = opt.val === currentVal;
+          if (isHost) {
+            return `<button type="button" class="decoy-btn ${active ? 'active' : ''}" data-setting-field="${field}" data-setting-val="${opt.val}">
+              ${opt.title}<small>${opt.sub}</small>
+            </button>`;
+          }
+          return `<div class="decoy-btn ${active ? 'active' : ''}" style="cursor:default;opacity:${active ? '1' : '0.55'};">
+            ${opt.title}<small>${opt.sub}</small>
+          </div>`;
+        }).join('')}
+      </div>
     </div>`;
-  }).join('');
+
+  document.getElementById('settingsContainer').innerHTML =
+    renderRow('Mode', modeOpts, currentGameMode, 'game_mode') +
+    renderRow('Decoy Cards', decoyOpts, currentDecoyCount, 'decoy_count') +
+    renderRow('Writing Timer', timerOpts, currentTimerSeconds, 'writing_timer_seconds');
+
+  document.querySelectorAll('[data-setting-field]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const field = btn.dataset.settingField;
+      const raw = btn.dataset.settingVal;
+      const val = field === 'game_mode' ? raw : Number(raw);
+      updateSetting({ [field]: val });
+    });
+  });
 }
 
-async function setDecoyCount(val) {
+async function updateSetting(payload) {
   try {
     const r = await fetch(`/api/${ROOM_CODE}/settings/`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-CSRFToken': CSRF_TOKEN },
-      body: JSON.stringify({ decoy_count: val }),
+      body: JSON.stringify(payload),
     });
     const d = await r.json();
     if (d.success) {
       currentDecoyCount = d.decoy_count;
-      renderDecoySettings();
+      currentGameMode = d.game_mode;
+      currentTimerSeconds = d.writing_timer_seconds;
+      lastEtag = null;
+      renderSettings();
     } else {
       alert(d.error || 'Could not update settings.');
     }
@@ -152,17 +196,27 @@ function renderPlayers(players) {
     const avatarLetter = escapeHtml(name[0].toUpperCase());
     const isMe = p.id === MY_ID;
     const canKick = isHost && !isMe;
+    const canShareRejoin = isHost && !isMe && p.rejoin_token;
     return `
       <div class="player-item">
         <div class="player-avatar">${avatarLetter}</div>
         <span style="font-weight:700;">${escapeHtml(name)}</span>
         ${p.is_host ? '<span class="badge">HOST</span>' : ''}
         ${isMe ? '<span class="badge you">YOU</span>' : ''}
-        ${canKick ? `<button type="button" class="kick-btn" data-kick-id="${p.id}" data-kick-name="${escapeHtml(name)}">✕</button>` : ''}
+        <div style="margin-left:auto;display:flex;align-items:center;gap:4px;">
+          ${canShareRejoin ? `<button type="button" class="icon-mini-btn" data-rejoin-token="${escapeHtml(p.rejoin_token)}" title="Copy rejoin link for ${escapeHtml(name)}">🔗</button>` : ''}
+          ${canKick ? `<button type="button" class="kick-btn" data-kick-id="${p.id}" data-kick-name="${escapeHtml(name)}">✕</button>` : ''}
+        </div>
       </div>
     `;
   }).join('');
 
+  document.querySelectorAll('[data-rejoin-token]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const url = `${window.location.origin}/room/${ROOM_CODE}/rejoin/${btn.dataset.rejoinToken}/`;
+      copyText(url, btn, '🔗');
+    });
+  });
   document.querySelectorAll('[data-kick-id]').forEach(btn => {
     btn.addEventListener('click', () => kickPlayer(Number(btn.dataset.kickId), btn.dataset.kickName));
   });
@@ -177,8 +231,10 @@ async function kickPlayer(id, name) {
       headers: { 'X-CSRFToken': CSRF_TOKEN },
     });
     const d = await r.json();
-    if (d.success) poll();
-    else alert(d.error || 'Could not kick player.');
+    if (d.success) {
+      lastEtag = null;
+      poll();
+    } else alert(d.error || 'Could not kick player.');
   } catch {
     alert('Error kicking player.');
   }
@@ -186,30 +242,39 @@ async function kickPlayer(id, name) {
 
 async function poll() {
   try {
-    const r = await fetch(`/api/${ROOM_CODE}/state/`);
+    const headers = {};
+    if (lastEtag) headers['If-None-Match'] = lastEtag;
+    const r = await fetch(`/api/${ROOM_CODE}/state/`, { headers });
+    if (r.status === 304) return;
     if (r.status === 403 || r.status === 404) {
       window.location.href = '/';
       return;
     }
     const ct = r.headers.get('content-type') || '';
     if (!ct.includes('json')) return;
+    const etag = r.headers.get('ETag');
+    if (etag) lastEtag = etag;
     const d = await r.json();
     if (d.phase && d.phase !== 'lobby') {
       window.location.href = `/room/${ROOM_CODE}/game/`;
       return;
     }
     isHost = Boolean(d.is_host);
-    if (typeof d.decoy_count === 'number') {
-      currentDecoyCount = d.decoy_count;
-    }
+    if (d.my_rejoin_token) myRejoinToken = d.my_rejoin_token;
+    if (typeof d.decoy_count === 'number') currentDecoyCount = d.decoy_count;
+    if (d.game_mode) currentGameMode = d.game_mode;
+    if (typeof d.writing_timer_seconds === 'number') currentTimerSeconds = d.writing_timer_seconds;
+
     const key = JSON.stringify({
       isHost,
       decoy: currentDecoyCount,
-      players: (d.players || []).map(p => [p.id, p.name, p.is_host]),
+      mode: currentGameMode,
+      timer: currentTimerSeconds,
+      players: (d.players || []).map(p => [p.id, p.name, p.is_host, p.rejoin_token || '']),
     });
     if (key !== lastSnapshotKey) {
       lastSnapshotKey = key;
-      renderDecoySettings();
+      renderSettings();
       renderPlayers(d.players || []);
     }
   } catch {
@@ -217,7 +282,7 @@ async function poll() {
   }
 }
 
-renderDecoySettings();
+renderSettings();
 poll();
 setInterval(poll, 2000);
 </script>

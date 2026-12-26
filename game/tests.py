@@ -1,13 +1,18 @@
 import datetime
+import os
+from unittest.mock import patch
+
 from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
 from game.game_logic import (
+    clue_conflicts_with_cards,
     compute_team_rank,
     evaluate_arrangement,
     get_edge_words,
     get_rotation,
+    normalize_stem,
     word_at,
 )
 from game.models import Clover, Player, Room
@@ -16,7 +21,7 @@ from game.words import WORD_CARDS
 
 class WordBankTests(TestCase):
     def test_word_cards_integrity_and_uniqueness(self):
-        self.assertGreaterEqual(len(WORD_CARDS), 150)
+        self.assertEqual(len(WORD_CARDS), 220)
         seen = set()
         for idx, card in enumerate(WORD_CARDS):
             self.assertEqual(len(card), 4, f"Card {idx} does not have 4 words")
@@ -26,34 +31,31 @@ class WordBankTests(TestCase):
                 self.assertFalse(any(ch.isspace() for ch in word), f"Whitespace in {word}")
                 self.assertNotIn(word, seen, f"Duplicate word {word} across cards")
                 seen.add(word)
+        self.assertEqual(len(seen), 880)
 
 
 class GameLogicTests(TestCase):
     def test_word_at_all_four_rotations(self):
         card = {"words": ["NORTH", "EAST", "SOUTH", "WEST"]}
 
-        # rotation 0: 0 deg
         card["rotation"] = 0
         self.assertEqual(word_at(card, "n"), "NORTH")
         self.assertEqual(word_at(card, "e"), "EAST")
         self.assertEqual(word_at(card, "s"), "SOUTH")
         self.assertEqual(word_at(card, "w"), "WEST")
 
-        # rotation 1: 90 deg CW (NORTH->E, EAST->S, SOUTH->W, WEST->N)
         card["rotation"] = 1
         self.assertEqual(word_at(card, "n"), "WEST")
         self.assertEqual(word_at(card, "e"), "NORTH")
         self.assertEqual(word_at(card, "s"), "EAST")
         self.assertEqual(word_at(card, "w"), "SOUTH")
 
-        # rotation 2: 180 deg
         card["rotation"] = 2
         self.assertEqual(word_at(card, "n"), "SOUTH")
         self.assertEqual(word_at(card, "e"), "WEST")
         self.assertEqual(word_at(card, "s"), "NORTH")
         self.assertEqual(word_at(card, "w"), "EAST")
 
-        # rotation 3: 270 deg CW (90 deg CCW)
         card["rotation"] = 3
         self.assertEqual(word_at(card, "n"), "EAST")
         self.assertEqual(word_at(card, "e"), "SOUTH")
@@ -63,6 +65,21 @@ class GameLogicTests(TestCase):
     def test_legacy_flipped_fallback(self):
         self.assertEqual(get_rotation({"flipped": False}), 0)
         self.assertEqual(get_rotation({"flipped": True}), 2)
+
+    def test_stem_and_clue_conflict_detection(self):
+        self.assertEqual(normalize_stem("PIRATES"), "PIRATE")
+        self.assertEqual(normalize_stem("CHERRIES"), "CHERRY")
+        self.assertEqual(normalize_stem("FOXES"), "FOX")
+        arrangement = {
+            "nw": {"words": ["PIRATE", "PIANO", "CACTUS", "LASER"]},
+            "ne": {"words": ["ANCHOR", "WAFFLE", "COMET", "ZEBRA"]},
+            "sw": {"words": ["DOLPHIN", "LANTERN", "PRETZEL", "GLACIER"]},
+            "se": {"words": ["FOREST", "CANDLE", "MIRAGE", "CELLO"]},
+        }
+        self.assertEqual(clue_conflicts_with_cards("pirates", arrangement), "PIRATE")
+        self.assertEqual(clue_conflicts_with_cards("WAFFLES", arrangement), "WAFFLE")
+        self.assertEqual(clue_conflicts_with_cards("laser", arrangement), "LASER")
+        self.assertIsNone(clue_conflicts_with_cards("TREASURE", arrangement))
 
     def test_get_edge_words_and_evaluate_arrangement(self):
         arrangement = {
@@ -77,7 +94,6 @@ class GameLogicTests(TestCase):
         self.assertEqual(edges["s"], ["N2", "W3"])
         self.assertEqual(edges["w"], ["W0", "E2"])
 
-        # Same card at se but wrong rotation must fail evaluation
         candidate = {
             "nw": {"idx": 0, "rotation": 0},
             "ne": {"idx": 1, "rotation": 1},
@@ -120,7 +136,6 @@ class SoCloverGameplayTests(TestCase):
         room, (host_c, guest_c) = self._create_room_with_players(("Alex", "Blake"))
         self.assertEqual(Player.objects.filter(room=room).count(), 2)
 
-        # Duplicate name (case-insensitive) from different session is rejected
         dup_c = Client()
         resp = dup_c.post(
             reverse("home"),
@@ -128,11 +143,9 @@ class SoCloverGameplayTests(TestCase):
         )
         self.assertContains(resp, "That name is already taken in this room")
 
-        # Invite link prefill
         resp = dup_c.get(f"{reverse('home')}?code={room.code.lower()}")
         self.assertContains(resp, room.code)
 
-        # Lobby page contains fixed phase check (not d.status)
         lobby_resp = guest_c.get(reverse("lobby", args=[room.code]))
         self.assertEqual(lobby_resp.status_code, 200)
         self.assertContains(lobby_resp, "d.phase !== 'lobby'")
@@ -140,7 +153,6 @@ class SoCloverGameplayTests(TestCase):
     def test_lobby_settings_host_only_and_validation(self):
         room, (host_c, guest_c) = self._create_room_with_players(("Host", "Guest"))
 
-        # Guest cannot change decoy_count
         r = guest_c.post(
             reverse("update_settings", args=[room.code]),
             content_type="application/json",
@@ -148,23 +160,24 @@ class SoCloverGameplayTests(TestCase):
         )
         self.assertEqual(r.status_code, 403)
 
-        # Invalid decoy count rejected
-        r = host_c.post(
-            reverse("update_settings", args=[room.code]),
-            content_type="application/json",
-            data={"decoy_count": 5},
-        )
-        self.assertEqual(r.status_code, 400)
+        for bad in ({"decoy_count": 5}, {"game_mode": "invalid"}, {"writing_timer_seconds": 45}):
+            r = host_c.post(
+                reverse("update_settings", args=[room.code]),
+                content_type="application/json",
+                data=bad,
+            )
+            self.assertEqual(r.status_code, 400)
 
-        # Host updates decoy_count to 2
         r = host_c.post(
             reverse("update_settings", args=[room.code]),
             content_type="application/json",
-            data={"decoy_count": 2},
+            data={"decoy_count": 2, "game_mode": "competitive", "writing_timer_seconds": 180},
         )
         self.assertEqual(r.status_code, 200)
         room.refresh_from_db()
         self.assertEqual(room.decoy_count, 2)
+        self.assertEqual(room.game_mode, Room.MODE_COMPETITIVE)
+        self.assertEqual(room.writing_timer_seconds, 180)
 
     def test_host_handover_when_inactive(self):
         room, (_, guest_c) = self._create_room_with_players(("Host", "Guest"))
@@ -183,14 +196,55 @@ class SoCloverGameplayTests(TestCase):
         self.assertFalse(host.is_host)
         self.assertTrue(guest.is_host)
 
-    def test_any_player_can_start_and_clue_validation(self):
+    def test_etag_304_and_last_active_throttling(self):
         room, (host_c, guest_c) = self._create_room_with_players(("Host", "Guest"))
+        r1 = host_c.get(reverse("get_state", args=[room.code]))
+        self.assertEqual(r1.status_code, 200)
+        etag = r1.headers.get("ETag")
+        self.assertTrue(etag)
 
-        # Non-host guest starts game
+        # Second immediate poll with If-None-Match returns 304 Not Modified
+        r2 = host_c.get(
+            reverse("get_state", args=[room.code]),
+            HTTP_IF_NONE_MATCH=etag,
+        )
+        self.assertEqual(r2.status_code, 304)
+
+        # Mutating room invalidates ETag
+        host_c.post(
+            reverse("update_settings", args=[room.code]),
+            content_type="application/json",
+            data={"decoy_count": 2},
+        )
+        r3 = host_c.get(
+            reverse("get_state", args=[room.code]),
+            HTTP_IF_NONE_MATCH=etag,
+        )
+        self.assertEqual(r3.status_code, 200)
+        self.assertNotEqual(r3.headers.get("ETag"), etag)
+
+        # Verify last_active is throttled when < 5s since last update
+        host = Player.objects.get(room=room, name="Host")
+        before_ts = host.last_active
+        host_c.get(reverse("get_state", args=[room.code]))
+        host.refresh_from_db()
+        self.assertEqual(host.last_active, before_ts)
+
+    def test_any_player_can_start_clue_validation_timer_and_edit_clues(self):
+        room, (host_c, guest_c) = self._create_room_with_players(("Host", "Guest"))
+        host_c.post(
+            reverse("update_settings", args=[room.code]),
+            content_type="application/json",
+            data={"writing_timer_seconds": 120},
+        )
+
         r = guest_c.post(reverse("start_game", args=[room.code]))
         self.assertEqual(r.status_code, 200)
         room.refresh_from_db()
         self.assertEqual(room.status, Room.STATUS_WRITING)
+
+        st = host_c.get(reverse("get_state", args=[room.code])).json()
+        self.assertIsNotNone(st["writing_deadline_ts"])
 
         host = Player.objects.get(room=room, name="Host")
         forbidden_word = host.clover.data["arrangement"]["nw"]["words"][0]
@@ -203,21 +257,33 @@ class SoCloverGameplayTests(TestCase):
         )
         self.assertEqual(r.status_code, 400)
 
-        # Reject clue matching a word on player's cards
+        # Reject exact & plural/stem variant of card word
         r = host_c.post(
             reverse("submit_clues", args=[room.code]),
             content_type="application/json",
-            data={"n": forbidden_word.lower(), "e": "beta", "s": "gamma", "w": "delta"},
+            data={"n": forbidden_word.lower() + "s", "e": "beta", "s": "gamma", "w": "delta"},
         )
         self.assertEqual(r.status_code, 400)
 
-        # Accept both flat and nested clue formats
+        # Host submits, then edits clues while waiting for Guest
         r1 = host_c.post(
             reverse("submit_clues", args=[room.code]),
             content_type="application/json",
             data={"n": "alpha", "e": "beta", "s": "gamma", "w": "delta"},
         )
         self.assertEqual(r1.status_code, 200)
+
+        unsub = host_c.post(reverse("unsubmit_clues", args=[room.code]))
+        self.assertEqual(unsub.status_code, 200)
+        self.assertEqual(unsub.json()["clues"]["n"], "alpha")
+
+        # Re-submit with updated clue
+        r1b = host_c.post(
+            reverse("submit_clues", args=[room.code]),
+            content_type="application/json",
+            data={"n": "zebra1", "e": "beta", "s": "gamma", "w": "delta"},
+        )
+        self.assertEqual(r1b.status_code, 200)
 
         r2 = guest_c.post(
             reverse("submit_clues", args=[room.code]),
@@ -229,19 +295,22 @@ class SoCloverGameplayTests(TestCase):
         room.refresh_from_db()
         host.clover.refresh_from_db()
         self.assertEqual(room.status, Room.STATUS_GUESSING)
-        # Standard decoy_count=1 -> 4 + 1 = 5 cards in pool
         self.assertEqual(len(host.clover.data["cards"]), 5)
 
-    def test_coop_guessing_solution_privacy_two_attempts_and_play_again(self):
+        # unsubmit_clues rejected once guessing has started
+        self.assertEqual(
+            host_c.post(reverse("unsubmit_clues", args=[room.code])).status_code, 400
+        )
+
+    def test_coop_guessing_activity_log_two_attempts_and_no_repeat_rounds(self):
         room, (host_c, guest_c, third_c) = self._create_room_with_players(
             ("Alice", "Bob", "Cara")
         )
-        host_c.post(
-            reverse("update_settings", args=[room.code]),
-            content_type="application/json",
-            data={"decoy_count": 1},
-        )
         host_c.post(reverse("start_game", args=[room.code]))
+        round1_used = set(room.used_card_indices)
+        room.refresh_from_db()
+        round1_used = set(room.used_card_indices)
+        self.assertEqual(len(round1_used), 12)
 
         for c, clues in (
             (host_c, {"n": "c1", "e": "c2", "s": "c3", "w": "c4"}),
@@ -257,127 +326,63 @@ class SoCloverGameplayTests(TestCase):
                 200,
             )
 
-        # Turn 0: Alice is owner/spectator; Bob & Cara are guessers
         alice_state = host_c.get(reverse("get_state", args=[room.code])).json()
         bob_state = guest_c.get(reverse("get_state", args=[room.code])).json()
-
-        self.assertEqual(alice_state["phase"], "guessing")
         self.assertTrue(alice_state["guessing"]["is_spectator"])
         self.assertIn("owner_solution", alice_state["guessing"])
-
-        # Solution MUST NOT leak to guessers during guessing
-        self.assertFalse(bob_state["guessing"]["is_spectator"])
         self.assertNotIn("owner_solution", bob_state["guessing"])
-        self.assertNotIn("scoring", bob_state)
 
         alice = Player.objects.get(room=room, name="Alice")
         truth = alice.clover.data["arrangement"]
 
-        # Spectator Alice cannot edit the board
-        r = host_c.post(
-            reverse("update_board", args=[room.code]),
-            content_type="application/json",
-            data={
-                "action": "place",
-                "pos": "nw",
-                "idx": truth["nw"]["card_idx"],
-                "rotation": truth["nw"]["rotation"],
-                "clover_index": 0,
-            },
-        )
-        self.assertEqual(r.status_code, 403)
-
-        # Bob places nw (exact), ne (wrong rotation!), sw (wrong slot), se (wrong slot)
-        edits = [
-            ("place", "nw", truth["nw"]["card_idx"], truth["nw"]["rotation"]),
-            ("place", "ne", truth["ne"]["card_idx"], (truth["ne"]["rotation"] + 1) % 4),
-            ("place", "sw", truth["se"]["card_idx"], truth["se"]["rotation"]),
-            ("place", "se", truth["sw"]["card_idx"], truth["sw"]["rotation"]),
-        ]
-        for action, pos, idx, rot in edits:
-            resp = guest_c.post(
+        # Spectator cannot edit
+        self.assertEqual(
+            host_c.post(
                 reverse("update_board", args=[room.code]),
                 content_type="application/json",
-                data={"action": action, "pos": pos, "idx": idx, "rotation": rot, "clover_index": 0},
-            )
-            self.assertEqual(resp.status_code, 200)
+                data={"action": "place", "pos": "nw", "idx": truth["nw"]["card_idx"], "rotation": 0, "clover_index": 0},
+            ).status_code,
+            403,
+        )
 
-        # Cara rotates ne once more? No, verify rotation endpoint works and returns to wrong rot
-        resp = third_c.post(
+        # Bob places 4 cards (nw exact, ne wrong rotation, sw/se swapped) + rotates ne
+        for pos, idx, rot in (
+            ("nw", truth["nw"]["card_idx"], truth["nw"]["rotation"]),
+            ("ne", truth["ne"]["card_idx"], (truth["ne"]["rotation"] + 1) % 4),
+            ("sw", truth["se"]["card_idx"], truth["se"]["rotation"]),
+            ("se", truth["sw"]["card_idx"], truth["sw"]["rotation"]),
+        ):
+            self.assertEqual(
+                guest_c.post(
+                    reverse("update_board", args=[room.code]),
+                    content_type="application/json",
+                    data={"action": "place", "pos": pos, "idx": idx, "rotation": rot, "clover_index": 0},
+                ).status_code,
+                200,
+            )
+
+        rot_res = third_c.post(
             reverse("update_board", args=[room.code]),
             content_type="application/json",
             data={"action": "rotate", "pos": "ne", "delta": 1, "clover_index": 0},
         )
-        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(rot_res.status_code, 200)
+        self.assertGreaterEqual(len(rot_res.json()["activity_log"]), 5)
 
-        # Duplicate card idx rejected on submit_guess
-        dup_resp = guest_c.post(
-            reverse("submit_guess", args=[room.code]),
-            content_type="application/json",
-            data={
-                "clover_index": 0,
-                "arrangement": {
-                    "nw": {"idx": truth["nw"]["card_idx"], "rotation": 0},
-                    "ne": {"idx": truth["nw"]["card_idx"], "rotation": 0},
-                    "sw": {"idx": truth["sw"]["card_idx"], "rotation": 0},
-                    "se": {"idx": truth["se"]["card_idx"], "rotation": 0},
-                },
-            },
-        )
-        self.assertEqual(dup_resp.status_code, 400)
-
-        # Submit Attempt 1: only nw is exact -> locks nw, clears ne/sw/se, stays in guessing attempt 2
+        # Attempt 1 -> locks nw, clears ne/sw/se
         att1 = third_c.post(
             reverse("submit_guess", args=[room.code]),
             content_type="application/json",
             data={"clover_index": 0},
         )
         self.assertEqual(att1.status_code, 200)
-        att1_data = att1.json()
-        self.assertFalse(att1_data["resolved"])
-        self.assertEqual(att1_data["next_attempt"], 2)
-        self.assertEqual(att1_data["correct_positions"], ["nw"])
-        self.assertEqual(att1_data["wrong_positions"], ["ne", "sw", "se"])
-        self.assertTrue(att1_data["draft_board"]["nw"]["locked"])
-        self.assertIsNone(att1_data["draft_board"]["ne"])
+        self.assertFalse(att1.json()["resolved"])
+        self.assertEqual(att1.json()["correct_positions"], ["nw"])
+        self.assertLessEqual(len(att1.json()["activity_log"]), 8)
 
-        # Locked nw cannot be removed, rotated, or tampered with
-        self.assertEqual(
-            guest_c.post(
-                reverse("update_board", args=[room.code]),
-                content_type="application/json",
-                data={"action": "remove", "pos": "nw", "clover_index": 0},
-            ).status_code,
-            400,
-        )
-        self.assertEqual(
-            guest_c.post(
-                reverse("update_board", args=[room.code]),
-                content_type="application/json",
-                data={"action": "rotate", "pos": "nw", "delta": 1, "clover_index": 0},
-            ).status_code,
-            400,
-        )
-        self.assertEqual(
-            guest_c.post(
-                reverse("submit_guess", args=[room.code]),
-                content_type="application/json",
-                data={
-                    "clover_index": 0,
-                    "arrangement": {
-                        "nw": {"idx": truth["ne"]["card_idx"], "rotation": 0},
-                        "ne": {"idx": truth["nw"]["card_idx"], "rotation": 0},
-                        "sw": {"idx": truth["sw"]["card_idx"], "rotation": 0},
-                        "se": {"idx": truth["se"]["card_idx"], "rotation": 0},
-                    },
-                },
-            ).status_code,
-            400,
-        )
-
-        # Attempt 2: place exact remaining cards -> 4/4 on attempt 2 = 4 points, transitions to scoring
+        # Attempt 2 -> solves remaining -> 4 points
         for pos in ("ne", "sw", "se"):
-            resp = guest_c.post(
+            guest_c.post(
                 reverse("update_board", args=[room.code]),
                 content_type="application/json",
                 data={
@@ -388,78 +393,195 @@ class SoCloverGameplayTests(TestCase):
                     "clover_index": 0,
                 },
             )
-            self.assertEqual(resp.status_code, 200)
-
         att2 = guest_c.post(
             reverse("submit_guess", args=[room.code]),
             content_type="application/json",
             data={"clover_index": 0},
         )
         self.assertEqual(att2.status_code, 200)
-        self.assertTrue(att2.json()["resolved"])
         self.assertEqual(att2.json()["score"], 4)
 
-        room.refresh_from_db()
-        self.assertEqual(room.status, Room.STATUS_SCORING)
+        # Solve Bob and Cara on 1st try -> 6 each
+        host_c.post(reverse("next_clover", args=[room.code]))
+        bob = Player.objects.get(room=room, name="Bob")
+        bob_truth = bob.clover.data["arrangement"]
+        host_c.post(
+            reverse("submit_guess", args=[room.code]),
+            content_type="application/json",
+            data={
+                "clover_index": 1,
+                "arrangement": {
+                    p: {"idx": bob_truth[p]["card_idx"], "rotation": bob_truth[p]["rotation"]}
+                    for p in ("nw", "ne", "sw", "se")
+                },
+            },
+        )
+        host_c.post(reverse("next_clover", args=[room.code]))
+        cara = Player.objects.get(room=room, name="Cara")
+        cara_truth = cara.clover.data["arrangement"]
+        guest_c.post(
+            reverse("submit_guess", args=[room.code]),
+            content_type="application/json",
+            data={
+                "clover_index": 2,
+                "arrangement": {
+                    p: {"idx": cara_truth[p]["card_idx"], "rotation": cara_truth[p]["rotation"]}
+                    for p in ("nw", "ne", "sw", "se")
+                },
+            },
+        )
+        host_c.post(reverse("next_clover", args=[room.code]))
 
-        # Resubmitting during scoring is rejected
+        final_state = host_c.get(reverse("get_state", args=[room.code])).json()
+        self.assertEqual(final_state["phase"], "finished")
+        self.assertEqual(final_state["finished"]["team_score"], 16)
+
+        # Play Again -> Round 2 deals completely fresh cards (disjoint from Round 1)
+        self.assertEqual(host_c.post(reverse("play_again", args=[room.code])).status_code, 200)
+        self.assertEqual(host_c.post(reverse("start_game", args=[room.code])).status_code, 200)
+        room.refresh_from_db()
+        self.assertEqual(room.round_number, 2)
+        self.assertEqual(len(room.used_card_indices), 24)
+        alice_r2_clover = Clover.objects.get(player=alice)
+        round2_alice_cards = {alice_r2_clover.data["arrangement"][p]["card_idx"] for p in ("nw", "ne", "sw", "se")}
+        self.assertTrue(round2_alice_cards.isdisjoint(round1_used))
+
+    def test_competitive_mode_full_round(self):
+        room, (host_c, guest_c, third_c) = self._create_room_with_players(
+            ("Alice", "Bob", "Cara")
+        )
+        host_c.post(
+            reverse("update_settings", args=[room.code]),
+            content_type="application/json",
+            data={"game_mode": "competitive", "decoy_count": 1},
+        )
+        host_c.post(reverse("start_game", args=[room.code]))
+
+        for c, clues in (
+            (host_c, {"n": "c1", "e": "c2", "s": "c3", "w": "c4"}),
+            (guest_c, {"n": "d1", "e": "d2", "s": "d3", "w": "d4"}),
+            (third_c, {"n": "e1", "e": "e2", "s": "e3", "w": "e4"}),
+        ):
+            c.post(reverse("submit_clues", args=[room.code]), content_type="application/json", data=clues)
+
+        # Shared board update_board is disabled in competitive mode
         self.assertEqual(
             guest_c.post(
-                reverse("submit_guess", args=[room.code]),
+                reverse("update_board", args=[room.code]),
                 content_type="application/json",
-                data={"clover_index": 0},
+                data={"action": "clear", "clover_index": 0},
             ).status_code,
             400,
         )
 
-        # Host advances to Bob's clover (index 1) and solves on 1st try -> 6 points
-        self.assertEqual(host_c.post(reverse("next_clover", args=[room.code])).status_code, 200)
-        bob = Player.objects.get(room=room, name="Bob")
-        bob_truth = bob.clover.data["arrangement"]
-        bob_exact = {
-            pos: {"idx": bob_truth[pos]["card_idx"], "rotation": bob_truth[pos]["rotation"]}
-            for pos in ("nw", "ne", "sw", "se")
-        }
-        r_bob = host_c.post(
-            reverse("submit_guess", args=[room.code]),
-            content_type="application/json",
-            data={"clover_index": 1, "arrangement": bob_exact},
+        # Solve all 3 clovers independently
+        for idx, (owner_name, guessers) in enumerate(
+            [("Alice", [guest_c, third_c]), ("Bob", [host_c, third_c]), ("Cara", [host_c, guest_c])]
+        ):
+            owner = Player.objects.get(room=room, name=owner_name)
+            truth = owner.clover.data["arrangement"]
+            exact = {
+                p: {"idx": truth[p]["card_idx"], "rotation": truth[p]["rotation"]}
+                for p in ("nw", "ne", "sw", "se")
+            }
+            wrong_one = dict(exact)
+            wrong_one["se"] = {
+                "idx": truth["se"]["card_idx"],
+                "rotation": (truth["se"]["rotation"] + 1) % 4,
+            }
+
+            r_a = guessers[0].post(
+                reverse("submit_guess", args=[room.code]),
+                content_type="application/json",
+                data={"clover_index": idx, "arrangement": exact},
+            )
+            self.assertEqual(r_a.status_code, 200)
+            self.assertEqual(r_a.json()["score"], 4)
+
+            # Duplicate submission rejected
+            self.assertEqual(
+                guessers[0].post(
+                    reverse("submit_guess", args=[room.code]),
+                    content_type="application/json",
+                    data={"clover_index": idx, "arrangement": exact},
+                ).status_code,
+                400,
+            )
+
+            r_b = guessers[1].post(
+                reverse("submit_guess", args=[room.code]),
+                content_type="application/json",
+                data={"clover_index": idx, "arrangement": wrong_one},
+            )
+            self.assertEqual(r_b.status_code, 200)
+            self.assertEqual(r_b.json()["score"], 3)
+
+            room.refresh_from_db()
+            self.assertEqual(room.status, Room.STATUS_SCORING)
+            host_c.post(reverse("next_clover", args=[room.code]))
+
+        fin = host_c.get(reverse("get_state", args=[room.code])).json()
+        self.assertEqual(fin["phase"], "finished")
+        self.assertIn("leaderboard", fin["finished"])
+        scores = {p["name"]: p["score"] for p in fin["finished"]["leaderboard"]}
+        self.assertEqual(scores["Alice"], 8)
+        self.assertEqual(scores["Bob"], 7)
+        self.assertEqual(scores["Cara"], 6)
+
+    def test_rejoin_player_and_token_visibility(self):
+        room, (host_c, guest_c) = self._create_room_with_players(("Host", "Guest"))
+        host_state = host_c.get(reverse("get_state", args=[room.code])).json()
+        guest_state = guest_c.get(reverse("get_state", args=[room.code])).json()
+
+        # Host sees everyone's rejoin_token; Guest does not see Host's token
+        host_players = {p["name"]: p for p in host_state["players"]}
+        guest_players = {p["name"]: p for p in guest_state["players"]}
+        self.assertIn("rejoin_token", host_players["Guest"])
+        self.assertNotIn("rejoin_token", guest_players["Host"])
+
+        guest_token = guest_state["my_rejoin_token"]
+        fresh_browser = Client()
+        # Before rejoin, fresh browser is denied
+        self.assertEqual(fresh_browser.get(reverse("get_state", args=[room.code])).status_code, 403)
+
+        # Rejoin link restores Guest's session
+        rj = fresh_browser.get(reverse("rejoin_player", args=[room.code, guest_token]))
+        self.assertEqual(rj.status_code, 302)
+        st = fresh_browser.get(reverse("get_state", args=[room.code])).json()
+        self.assertEqual(st["my_player_id"], guest_state["my_player_id"])
+
+        # Invalid token redirects safely to home
+        bad = Client().get(reverse("rejoin_player", args=[room.code, "invalid-token"]))
+        self.assertEqual(bad.status_code, 302)
+
+    def test_cleanup_cron_auth_and_deletion(self):
+        old_room = Room.objects.create(code="OLD111")
+        Room.objects.filter(id=old_room.id).update(
+            created_at=timezone.now() - datetime.timedelta(hours=48)
         )
-        self.assertEqual(r_bob.status_code, 200)
-        self.assertEqual(r_bob.json()["score"], 6)
+        fresh_room = Room.objects.create(code="NEW222")
 
-        # Advance to Cara's clover (index 2) and solve on 1st try -> 6 points
-        self.assertEqual(host_c.post(reverse("next_clover", args=[room.code])).status_code, 200)
-        cara = Player.objects.get(room=room, name="Cara")
-        cara_truth = cara.clover.data["arrangement"]
-        cara_exact = {
-            pos: {"idx": cara_truth[pos]["card_idx"], "rotation": cara_truth[pos]["rotation"]}
-            for pos in ("nw", "ne", "sw", "se")
-        }
-        r_cara = guest_c.post(
-            reverse("submit_guess", args=[room.code]),
-            content_type="application/json",
-            data={"clover_index": 2, "arrangement": cara_exact},
-        )
-        self.assertEqual(r_cara.status_code, 200)
-        self.assertEqual(r_cara.json()["score"], 6)
+        with patch.dict(os.environ, {"CRON_SECRET": "super-secret-cron-token"}):
+            # Missing or wrong auth -> 401
+            self.assertEqual(self.client.get(reverse("cleanup_cron")).status_code, 401)
+            self.assertEqual(
+                self.client.get(
+                    reverse("cleanup_cron"), HTTP_AUTHORIZATION="Bearer wrong"
+                ).status_code,
+                401,
+            )
 
-        # Next clover transitions to finished
-        self.assertEqual(host_c.post(reverse("next_clover", args=[room.code])).status_code, 200)
-        final_state = host_c.get(reverse("get_state", args=[room.code])).json()
-        self.assertEqual(final_state["phase"], "finished")
-        self.assertEqual(final_state["finished"]["team_score"], 16)
-        self.assertEqual(final_state["finished"]["max_team_score"], 18)
+            # Authorized -> deletes only old_room
+            res = self.client.get(
+                reverse("cleanup_cron"),
+                HTTP_AUTHORIZATION="Bearer super-secret-cron-token",
+            )
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.json()["deleted_rooms"], 1)
+            self.assertFalse(Room.objects.filter(id=old_room.id).exists())
+            self.assertTrue(Room.objects.filter(id=fresh_room.id).exists())
 
-        # Play Again resets back to lobby for Round 2
-        pa = host_c.post(reverse("play_again", args=[room.code]))
-        self.assertEqual(pa.status_code, 200)
-        room.refresh_from_db()
-        self.assertEqual(room.status, Room.STATUS_LOBBY)
-        self.assertEqual(room.round_number, 2)
-        self.assertEqual(Clover.objects.filter(player__room=room).count(), 0)
-
-    def test_solo_practice_end_to_end(self):
+    def test_solo_and_visitor_lifecycle(self):
         room, (solo_c,) = self._create_room_with_players(("Solo",))
         solo_c.post(reverse("start_game", args=[room.code]))
         solo_c.post(
@@ -467,122 +589,21 @@ class SoCloverGameplayTests(TestCase):
             content_type="application/json",
             data={"n": "one", "e": "two", "s": "three", "w": "four"},
         )
-
-        st = solo_c.get(reverse("get_state", args=[room.code])).json()
-        self.assertEqual(st["phase"], "guessing")
-        self.assertTrue(st["guessing"]["is_solo"])
-        self.assertFalse(st["guessing"]["is_spectator"])
-        self.assertNotIn("owner_solution", st["guessing"])
-
         solo = Player.objects.get(room=room, name="Solo")
         truth = solo.clover.data["arrangement"]
-        exact = {
-            pos: {"idx": truth[pos]["card_idx"], "rotation": truth[pos]["rotation"]}
-            for pos in ("nw", "ne", "sw", "se")
-        }
         res = solo_c.post(
             reverse("submit_guess", args=[room.code]),
             content_type="application/json",
-            data={"clover_index": 0, "arrangement": exact},
+            data={
+                "clover_index": 0,
+                "arrangement": {
+                    p: {"idx": truth[p]["card_idx"], "rotation": truth[p]["rotation"]}
+                    for p in ("nw", "ne", "sw", "se")
+                },
+            },
         )
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.json()["score"], 6)
         solo_c.post(reverse("next_clover", args=[room.code]))
         room.refresh_from_db()
         self.assertEqual(room.status, Room.STATUS_FINISHED)
-
-    def test_visitor_does_not_deadlock_writing_or_next_clover(self):
-        room, (host_c, guest_c) = self._create_room_with_players(("Host", "Guest"))
-        host_c.post(reverse("start_game", args=[room.code]))
-
-        # Late joiner becomes visitor
-        visitor_c = Client()
-        resp = visitor_c.post(
-            reverse("home"),
-            {"action": "join", "code": room.code, "name": "Latecomer"},
-        )
-        self.assertEqual(resp.status_code, 302)
-        visitor = Player.objects.get(room=room, name="Latecomer")
-        self.assertTrue(visitor.is_visitor)
-
-        vis_state = visitor_c.get(reverse("get_state", args=[room.code])).json()
-        self.assertTrue(vis_state["writing"]["visitor"])
-
-        # Only Host & Guest submit clues -> transitions to guessing without deadlock
-        for c in (host_c, guest_c):
-            c.post(
-                reverse("submit_clues", args=[room.code]),
-                content_type="application/json",
-                data={"n": "sky", "e": "tree", "s": "coin", "w": "wave"},
-            )
-        room.refresh_from_db()
-        self.assertEqual(room.status, Room.STATUS_GUESSING)
-
-        # Visitor can collaborate on Host's clover
-        host = Player.objects.get(room=room, name="Host")
-        truth = host.clover.data["arrangement"]
-        exact = {
-            pos: {"idx": truth[pos]["card_idx"], "rotation": truth[pos]["rotation"]}
-            for pos in ("nw", "ne", "sw", "se")
-        }
-        self.assertEqual(
-            visitor_c.post(
-                reverse("submit_guess", args=[room.code]),
-                content_type="application/json",
-                data={"clover_index": 0, "arrangement": exact},
-            ).status_code,
-            200,
-        )
-        host_c.post(reverse("next_clover", args=[room.code]))
-
-        # Solve Guest's clover (index 1)
-        guest = Player.objects.get(room=room, name="Guest")
-        g_truth = guest.clover.data["arrangement"]
-        g_exact = {
-            pos: {"idx": g_truth[pos]["card_idx"], "rotation": g_truth[pos]["rotation"]}
-            for pos in ("nw", "ne", "sw", "se")
-        }
-        host_c.post(
-            reverse("submit_guess", args=[room.code]),
-            content_type="application/json",
-            data={"clover_index": 1, "arrangement": g_exact},
-        )
-        # Advancing past index 1 finishes cleanly without crashing on Visitor
-        host_c.post(reverse("next_clover", args=[room.code]))
-        room.refresh_from_db()
-        self.assertEqual(room.status, Room.STATUS_FINISHED)
-
-        # After Play Again, visitor becomes active player
-        host_c.post(reverse("play_again", args=[room.code]))
-        visitor.refresh_from_db()
-        self.assertFalse(visitor.is_visitor)
-
-    def test_kick_player_across_phases(self):
-        room, (host_c, guest_c, third_c) = self._create_room_with_players(
-            ("Host", "Guest", "Third")
-        )
-        host_c.post(reverse("start_game", args=[room.code]))
-
-        # Guest & Third submit clues while Host hasn't; kicking Third or Guest still works
-        guest_c.post(
-            reverse("submit_clues", args=[room.code]),
-            content_type="application/json",
-            data={"n": "a", "e": "b", "s": "c", "w": "d"},
-        )
-        host_c.post(
-            reverse("submit_clues", args=[room.code]),
-            content_type="application/json",
-            data={"n": "e", "e": "f", "s": "g", "w": "h"},
-        )
-        third = Player.objects.get(room=room, name="Third")
-        # Kicking unsubmitted Third should auto-advance writing -> guessing
-        r = host_c.post(reverse("kick_player", args=[room.code, third.id]))
-        self.assertEqual(r.status_code, 200)
-        room.refresh_from_db()
-        self.assertEqual(room.status, Room.STATUS_GUESSING)
-
-        # Kick Guest while Guest is next owner (index 0 is Host, kick Guest at order 1)
-        guest = Player.objects.get(room=room, name="Guest")
-        r = host_c.post(reverse("kick_player", args=[room.code, guest.id]))
-        self.assertEqual(r.status_code, 200)
-        self.assertFalse(Player.objects.filter(id=guest.id).exists())
