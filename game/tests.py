@@ -8,7 +8,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from game import ai_clues, views as game_views
-from game.daily_puzzles import DAILY_PUZZLES, get_daily_puzzle
+from game.daily_puzzles import DAILY_EPOCH, DAILY_PUZZLES, get_daily_puzzle
 from game.game_logic import (
     clue_conflicts_with_cards,
     compute_team_rank,
@@ -620,12 +620,39 @@ class SoCloverGameplayTests(TestCase):
         custom = build_custom_deck("one, two; three\nfour five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen")
         self.assertEqual(len(custom), 4)
 
-        self.assertEqual(len(DAILY_PUZZLES), 45)
-        for p in DAILY_PUZZLES:
+        self.assertEqual(len(DAILY_PUZZLES), 365)
+        seen_ids = set()
+        seen_titles = set()
+        for expected_id, p in enumerate(DAILY_PUZZLES, start=1):
+            self.assertEqual(p["id"], expected_id)
+            seen_ids.add(p["id"])
+            title_low = p["title"].strip().lower()
+            self.assertTrue(title_low)
+            self.assertNotIn(title_low, seen_titles, f"Duplicate title {p['title']}")
+            seen_titles.add(title_low)
+
             words = [w for pos in ("nw", "ne", "sw", "se") for w in p["cards"][pos]["words"]] + p["decoy"]
+            self.assertEqual(len(words), 20)
             self.assertEqual(len(set(words)), 20)
-            for edge, clue in p["clues"].items():
+            for w in words:
+                self.assertRegex(w, r"^[A-Z]+$")
+
+            clues = [p["clues"][e] for e in ("n", "e", "s", "w")]
+            self.assertEqual(len(set(clues)), 4)
+            for clue in clues:
+                self.assertRegex(clue, r"^[A-Z]+$")
                 self.assertIsNone(clue_conflicts_with_cards(clue, p["cards"]))
+                if expected_id > 45:
+                    for w in words:
+                        if len(clue) >= 4 and len(w) >= 4:
+                            self.assertNotIn(clue, w)
+                            self.assertNotIn(w, clue)
+
+        year_ids = {
+            get_daily_puzzle(DAILY_EPOCH + datetime.timedelta(days=d))["puzzle"]["id"]
+            for d in range(365)
+        }
+        self.assertEqual(year_ids, seen_ids)
 
     def test_lobby_qr_word_pack_and_ai_bot_clover_round(self):
         room, (host_c,) = self._create_room_with_players(("SoloHost",))

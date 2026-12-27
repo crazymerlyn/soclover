@@ -1,3 +1,4 @@
+import datetime
 import os
 import shutil
 
@@ -336,11 +337,12 @@ class SoCloverE2ETests(StaticLiveServerTestCase):
             page.select_option("#dailyArchiveSelect", opt_val)
             page.wait_for_selector(".archive-badge", timeout=10000)
 
-            # Switch back to today, solve it on 1st try, and verify Global Daily Distribution card
+            # Switch back to today, wait for archive badge to clear, solve on 1st try, and verify Global Daily Distribution card
             today_val = page.locator("#dailyArchiveSelect option").nth(0).get_attribute("value")
             page.select_option("#dailyArchiveSelect", today_val)
+            page.wait_for_selector(".archive-badge", state="detached", timeout=10000)
             page.wait_for_selector("#cardPool .pool-card", timeout=10000)
-            daily_truth = get_daily_puzzle()["arrangement"]
+            daily_truth = get_daily_puzzle(datetime.date.fromisoformat(today_val))["arrangement"]
             for pos in ("nw", "ne", "sw", "se"):
                 card_idx = daily_truth[pos]["card_idx"]
                 page.click(f'[data-pool-idx="{card_idx}"]')
