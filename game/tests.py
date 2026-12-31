@@ -250,7 +250,15 @@ class SoCloverGameplayTests(TestCase):
         self.assertIsNotNone(st["writing_deadline_ts"])
 
         host = Player.objects.get(room=room, name="Host")
-        forbidden_word = host.clover.data["arrangement"]["nw"]["words"][0]
+        forbidden_word = next(
+            (
+                w
+                for c in host.clover.data["arrangement"].values()
+                for w in c["words"]
+                if not w.lower().endswith("s")
+            ),
+            host.clover.data["arrangement"]["nw"]["words"][0],
+        )
 
         # Reject multi-word clue
         r = host_c.post(
