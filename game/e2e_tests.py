@@ -79,7 +79,15 @@ class SoCloverE2ETests(StaticLiveServerTestCase):
             # Draft persistence across reload + client-side plural validation
             room = Room.objects.get(code=room_code)
             alice_p = Player.objects.get(room=room, name="Alice")
-            forbidden_word = alice_p.clover.data["arrangement"]["nw"]["words"][0]
+            forbidden_word = next(
+                (
+                    w
+                    for c in alice_p.clover.data["arrangement"].values()
+                    for w in c["words"]
+                    if not w.lower().endswith("s")
+                ),
+                alice_p.clover.data["arrangement"]["nw"]["words"][0],
+            )
 
             alice.fill("#clue_n", forbidden_word + "S")
             alice.wait_for_selector(f'#warn_n:has-text("Too close to")')
@@ -224,8 +232,8 @@ class SoCloverE2ETests(StaticLiveServerTestCase):
             bob.wait_for_url(f"**/room/{room_code}/game/", timeout=10000)
 
             for page, clues in (
-                (alice, ("alpha", "beta", "gamma", "delta")),
-                (bob, ("ocean", "forest", "planet", "music")),
+                (alice, ("qxalpha", "qxbeta", "qxgamma", "qxdelta")),
+                (bob, ("qxocean", "qxforest", "qxplanet", "qxmusic")),
             ):
                 page.fill("#clue_n", clues[0])
                 page.fill("#clue_e", clues[1])

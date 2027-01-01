@@ -1095,6 +1095,7 @@ class SoCloverGameplayTests(TestCase):
 
         env = os.environ.copy()
         env["VERCEL"] = "1"
+        env["VERCEL_REGION"] = "iad1"
         env.pop("DJANGO_SECRET_KEY", None)
         env.pop("DJANGO_DEBUG", None)
         proc = subprocess.run(
