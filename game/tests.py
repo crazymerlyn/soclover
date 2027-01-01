@@ -1042,3 +1042,143 @@ class SoCloverGameplayTests(TestCase):
 
         for name in game_views.__all__:
             self.assertTrue(callable(getattr(game_views, name)))
+
+    def test_competitive_removal_sets_max_score_and_resolves(self):
+        from .models import Guess
+        from .views.helpers import _remove_player_from_room
+
+        # Case 1: removing a clover-owner who had not guessed yet
+        room = Room.objects.create(
+            code="CMPREM",
+            status=Room.STATUS_GUESSING,
+            game_mode=Room.MODE_COMPETITIVE,
+            current_clover_index=0,
+        )
+        alice = Player.objects.create(room=room, name="Alice", session_key="a", order=0, is_host=True)
+        bob = Player.objects.create(room=room, name="Bob", session_key="b", order=1)
+        cara = Player.objects.create(room=room, name="Cara", session_key="c", order=2)
+        c_alice = Clover.objects.create(player=alice, data={"arrangement": {}, "cards": []})
+        Clover.objects.create(player=bob, data={"arrangement": {}, "cards": []})
+        Clover.objects.create(player=cara, data={"arrangement": {}, "cards": []})
+        Guess.objects.create(guesser=bob, clover=c_alice, score=3, submitted=True)
+
+        _remove_player_from_room(room, cara)
+        room.refresh_from_db()
+        c_alice.refresh_from_db()
+        self.assertEqual(room.status, Room.STATUS_SCORING)
+        self.assertTrue(c_alice.resolved)
+        self.assertEqual(c_alice.score, 3)
+
+        # Case 2: removing a visitor/non-clover-owner also sets max score
+        room2 = Room.objects.create(
+            code="CMPVIS",
+            status=Room.STATUS_GUESSING,
+            game_mode=Room.MODE_COMPETITIVE,
+            current_clover_index=0,
+        )
+        a2 = Player.objects.create(room=room2, name="A2", session_key="a2", order=0, is_host=True)
+        b2 = Player.objects.create(room=room2, name="B2", session_key="b2", order=1)
+        v2 = Player.objects.create(room=room2, name="V2", session_key="v2", order=2, is_visitor=True)
+        ca2 = Clover.objects.create(player=a2, data={"arrangement": {}, "cards": []})
+        Guess.objects.create(guesser=b2, clover=ca2, score=2, submitted=True)
+
+        _remove_player_from_room(room2, v2)
+        room2.refresh_from_db()
+        ca2.refresh_from_db()
+        self.assertEqual(room2.status, Room.STATUS_SCORING)
+        self.assertTrue(ca2.resolved)
+        self.assertEqual(ca2.score, 2)
+
+    def test_vercel_settings_require_secret_and_default_debug_false(self):
+        import subprocess
+        import sys
+
+        env = os.environ.copy()
+        env["VERCEL"] = "1"
+        env.pop("DJANGO_SECRET_KEY", None)
+        env.pop("DJANGO_DEBUG", None)
+        proc = subprocess.run(
+            [sys.executable, "-c", "import soclover.settings"],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("ImproperlyConfigured", proc.stderr)
+
+        env["DJANGO_SECRET_KEY"] = "test-prod-secret-key"
+        proc_ok = subprocess.run(
+            [sys.executable, "-c", "import soclover.settings as s; print(s.DEBUG)"],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc_ok.returncode, 0, proc_ok.stderr)
+        self.assertEqual(proc_ok.stdout.strip().splitlines()[-1], "False")
+
+    def test_rejoin_scopes_session_to_room_and_rotates_token(self):
+        # Player shares the same session key across room A and room B
+        shared_client = Client()
+        r_a = shared_client.post(reverse("home"), {"action": "create", "name": "Alice"})
+        code_a = r_a.url.strip("/").split("/")[1]
+        room_a = Room.objects.get(code=code_a)
+        r_b = shared_client.post(reverse("home"), {"action": "create", "name": "Alice"})
+        code_b = r_b.url.strip("/").split("/")[1]
+        room_b = Room.objects.get(code=code_b)
+
+        alice_a = Player.objects.get(room=room_a, name="Alice")
+        old_token = alice_a.ensure_rejoin_token()
+
+        # Eve rejoins Alice in room A using Alice's link
+        eve = Client()
+        rj = eve.get(reverse("rejoin_player", args=[room_a.code, old_token]))
+        self.assertEqual(rj.status_code, 302)
+        # Eve can access room A
+        self.assertEqual(eve.get(reverse("get_state", args=[room_a.code])).status_code, 200)
+        # Eve MUST NOT gain access to room B
+        self.assertEqual(eve.get(reverse("get_state", args=[room_b.code])).status_code, 403)
+
+        # Token rotated on use — old token no longer grants access
+        alice_a.refresh_from_db()
+        self.assertNotEqual(alice_a.rejoin_token, old_token)
+        eve2 = Client()
+        eve2.get(reverse("rejoin_player", args=[room_a.code, old_token]))
+        self.assertEqual(eve2.get(reverse("get_state", args=[room_a.code])).status_code, 403)
+
+    def test_competitive_max_score_excludes_self_clover_and_keeps_bots(self):
+        from .views.helpers import _record_round_history
+
+        room = Room.objects.create(
+            code="CMPMAX",
+            status=Room.STATUS_FINISHED,
+            game_mode=Room.MODE_COMPETITIVE,
+            round_number=1,
+        )
+        h1 = Player.objects.create(room=room, name="H1", session_key="h1", order=0, score=7)
+        h2 = Player.objects.create(room=room, name="H2", session_key="h2", order=1, score=3)
+        b1 = Player.objects.create(room=room, name="Bot1", session_key="bot-1", order=2, is_bot=True)
+        Clover.objects.create(player=h1, data={})
+        Clover.objects.create(player=h2, data={})
+        Clover.objects.create(player=b1, data={})
+
+        _record_round_history(room)
+        room.refresh_from_db()
+        # 2 human clovers (1 guessable each) + 1 bot clover = 2 guessable * 4 = 8
+        self.assertEqual(room.session_history[-1]["max_score"], 8)
+        self.assertEqual(room.session_history[-1]["percent"], round(7 * 100 / 8))
+
+    def test_non_dict_json_rejected_with_400(self):
+        room, (host_c, _guest_c) = self._create_room_with_players(("Host", "Guest"))
+        for payload in ("null", "[]", '"str"', "123", "true"):
+            r1 = host_c.post(
+                reverse("update_settings", args=[room.code]),
+                data=payload,
+                content_type="application/json",
+            )
+            self.assertEqual(r1.status_code, 400, f"Expected 400 for {payload}")
+            r2 = self.client.post(
+                reverse("daily_check"),
+                data=payload,
+                content_type="application/json",
+            )
+            self.assertEqual(r2.status_code, 400, f"Expected 400 for {payload}")

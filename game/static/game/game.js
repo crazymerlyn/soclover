@@ -30,6 +30,7 @@
   let lastState = null;
   let lastEtag = null;
   let inFlightPoll = false;
+  let pendingForcePoll = false;
   let pollTimer = null;
   let pollIntervalMs = 2000;
 
@@ -127,7 +128,11 @@
 
   // ─────────── Polling with ETag / 304 ─────────────────────────────────────
   async function poll(force = false) {
-    if (inFlightPoll || navigating) return;
+    if (navigating) return;
+    if (inFlightPoll) {
+      if (force) pendingForcePoll = true;
+      return;
+    }
     inFlightPoll = true;
     try {
       const headers = {};
@@ -157,6 +162,10 @@
       console.error('Poll error:', e);
     } finally {
       inFlightPoll = false;
+      if (pendingForcePoll && !navigating) {
+        pendingForcePoll = false;
+        poll(true);
+      }
     }
   }
 
@@ -506,6 +515,8 @@
       poll(true);
     } else {
       alert(d.error || 'Could not reopen clues.');
+      if (btn) { btn.disabled = false; btn.textContent = '✏️ Edit Clues'; }
+      renderedViewKey = '';
       poll(true);
     }
   }
@@ -1047,8 +1058,18 @@
           clover_index: g.clover_index,
         });
         if (res.success) {
-          localDraftBoard = cloneBoard(res.draft_board);
+          if (pendingOpsCount === 1) {
+            localDraftBoard = cloneBoard(res.draft_board);
+          }
           localBoardVersion = res.board_version;
+          if (lastState && lastState.phase === 'guessing' && lastState.guessing) {
+            if (Array.isArray(res.ready_voters)) {
+              lastState.guessing.ready_voters = res.ready_voters;
+            }
+            if (Array.isArray(res.activity_log)) {
+              lastState.guessing.activity_log = res.activity_log;
+            }
+          }
           lastEtag = null;
         } else {
           poll(true);
@@ -1184,6 +1205,8 @@
       poll(true);
     } else {
       alert(res.error || 'Could not toggle ready.');
+      if (btn) btn.disabled = false;
+      renderedViewKey = '';
       poll(true);
     }
   }
@@ -1238,6 +1261,11 @@
       poll(true);
     } else {
       alert(res.error || 'Could not submit guess.');
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = isComp ? 'Submit Guess ✔' : (g.attempt === 1 ? 'Submit Attempt 1 ✔' : 'Submit Final Guess ✔');
+      }
+      renderedViewKey = '';
       poll(true);
     }
   }

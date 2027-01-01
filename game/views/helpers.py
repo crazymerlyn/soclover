@@ -1,6 +1,7 @@
 """Shared room, player, presence, and cooperative-board helpers."""
 
 import datetime
+import json
 import secrets
 
 from django.db import transaction
@@ -23,19 +24,45 @@ ONLINE_THRESHOLD_SECONDS = 25
 ALLOWED_REACTIONS = ("😂", "🤯", "👏", "🔥", "🍀")
 
 
-def ensure_session(request):
+def ensure_session(request, room_code=None):
     sk = request.session.get("_player_id")
     if not sk:
         sk = secrets.token_hex(16)
         request.session["_player_id"] = sk
+    if room_code:
+        code = room_code.upper()
+        room_sessions = dict(request.session.get("room_sessions") or {})
+        if code not in room_sessions:
+            room_sessions[code] = sk
+            request.session["room_sessions"] = room_sessions
+            request.session.modified = True
+        return room_sessions[code]
     return sk
 
 
 def get_player(request, room):
-    sk = request.session.get("_player_id")
+    room_sessions = request.session.get("room_sessions")
+    sk = None
+    if isinstance(room_sessions, dict):
+        sk = room_sessions.get(room.code)
+    if not sk:
+        sk = request.session.get("_player_id")
     if not sk:
         return None
     return Player.objects.filter(room=room, session_key=sk, is_bot=False).first()
+
+
+def parse_json_body(request, allow_empty=False):
+    raw = request.body
+    if allow_empty and not raw:
+        return {}, None
+    try:
+        body = json.loads(raw)
+    except (json.JSONDecodeError, ValueError, UnicodeDecodeError):
+        return None, JsonResponse({"error": "Invalid JSON."}, status=400)
+    if not isinstance(body, dict):
+        return None, JsonResponse({"error": "JSON body must be an object."}, status=400)
+    return body, None
 
 
 def get_room_or_json404(code):
@@ -188,9 +215,16 @@ def _record_round_history(room):
         return
 
     if room.game_mode == Room.MODE_COMPETITIVE:
+        humans = list(room.players.filter(is_bot=False))
         top = room.players.filter(is_bot=False).order_by("-score", "order").first()
         team_score = top.score if top else 0
-        max_score = len(clover_players) * 4
+        bot_clovers = sum(1 for p in clover_players if p.is_bot)
+        human_clovers = len(clover_players) - bot_clovers
+        guessable_clovers = (
+            (max(0, human_clovers - 1) if len(humans) > 1 else human_clovers)
+            + bot_clovers
+        )
+        max_score = guessable_clovers * 4
         perfect_clovers = 0
         winner = top.name if top else ""
     else:
@@ -357,6 +391,36 @@ def _apply_coop_guess(room, clover, candidate, actor_name):
     }
 
 
+def _maybe_complete_competitive_turn(room, remaining_clovers=None):
+    if (
+        room.game_mode != Room.MODE_COMPETITIVE
+        or room.status != Room.STATUS_GUESSING
+    ):
+        return
+    if remaining_clovers is None:
+        remaining_clovers = clover_players_list(room)
+    if not remaining_clovers or room.current_clover_index >= len(remaining_clovers):
+        return
+    cur_owner = remaining_clovers[room.current_clover_index]
+    cur_clover = cur_owner.clover
+    if cur_clover.resolved:
+        return
+    total_g = len(eligible_coop_guessers(room, cur_owner))
+    if (
+        total_g > 0
+        and Guess.objects.filter(clover=cur_clover, submitted=True).count() >= total_g
+    ):
+        cur_clover.score = (
+            Guess.objects.filter(clover=cur_clover, submitted=True)
+            .aggregate(Max("score"))["score__max"]
+            or 0
+        )
+        cur_clover.resolved = True
+        cur_clover.save(update_fields=["score", "resolved"])
+        room.status = Room.STATUS_SCORING
+        room.save(update_fields=["status"])
+
+
 def _remove_player_from_room(room, player_to_remove):
     """Remove a human player from `room` cleanly, preserving host and turn invariants."""
     was_host = player_to_remove.is_host
@@ -386,31 +450,11 @@ def _remove_player_from_room(room, player_to_remove):
         _record_round_history(room)
         return
 
+    remaining_clovers = clover_players_list(room)
     if removed_clover_idx is None:
-        if (
-            room.game_mode == Room.MODE_COMPETITIVE
-            and room.status == Room.STATUS_GUESSING
-        ):
-            remaining_clovers = clover_players_list(room)
-            if remaining_clovers and room.current_clover_index < len(remaining_clovers):
-                cur_owner = remaining_clovers[room.current_clover_index]
-                cur_clover = cur_owner.clover
-                total_g = sum(
-                    1
-                    for p in remaining_humans
-                    if p.id != cur_owner.id and not p.is_visitor
-                )
-                if (
-                    total_g > 0
-                    and Guess.objects.filter(clover=cur_clover, submitted=True).count() >= total_g
-                ):
-                    cur_clover.resolved = True
-                    cur_clover.save(update_fields=["resolved"])
-                    room.status = Room.STATUS_SCORING
-                    room.save(update_fields=["status"])
+        _maybe_complete_competitive_turn(room, remaining_clovers)
         return
 
-    remaining_clovers = clover_players_list(room)
     if room.status != Room.STATUS_LOBBY and len(remaining_clovers) == 0:
         room.status = Room.STATUS_FINISHED
         room.save(update_fields=["status"])
@@ -440,3 +484,4 @@ def _remove_player_from_room(room, player_to_remove):
         elif room.current_clover_index > removed_clover_idx:
             room.current_clover_index = max(0, room.current_clover_index - 1)
             room.save(update_fields=["current_clover_index"])
+        _maybe_complete_competitive_turn(room, remaining_clovers)

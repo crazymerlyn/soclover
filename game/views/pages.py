@@ -43,6 +43,7 @@ def home(request):
                             "code_preset": "",
                         },
                     )
+                sk = ensure_session(request, room.code)
                 Player.objects.create(
                     room=room,
                     name=player_name,
@@ -61,53 +62,61 @@ def home(request):
                 elif room.status == Room.STATUS_FINISHED:
                     error = "That game has already ended."
                 else:
+                    sk = ensure_session(request, room.code)
                     with transaction.atomic():
-                        locked_room = Room.objects.select_for_update().get(id=room.id)
-                        existing_by_name = locked_room.players.filter(
-                            name__iexact=player_name, is_bot=False
-                        ).first()
-                        existing_by_session = locked_room.players.filter(
-                            session_key=sk, is_bot=False
-                        ).first()
-
-                        if existing_by_name and existing_by_name.session_key != sk:
-                            error = (
-                                "That name is already taken in this room. "
-                                "Please choose another name."
-                            )
-                        elif existing_by_session:
-                            if existing_by_session.name != player_name:
-                                existing_by_session.name = player_name
-                                existing_by_session.save(update_fields=["name"])
-                            dest = (
-                                "lobby"
-                                if locked_room.status == Room.STATUS_LOBBY
-                                else "game_view"
-                            )
-                            return redirect(dest, code=locked_room.code)
-                        elif locked_room.players.filter(is_bot=False).count() >= MAX_PLAYERS:
-                            error = f"Room is full (max {MAX_PLAYERS} players)."
+                        try:
+                            locked_room = Room.objects.select_for_update().get(id=room.id)
+                        except Room.DoesNotExist:
+                            error = "Room not found. Check the code and try again."
                         else:
-                            is_visitor = locked_room.status != Room.STATUS_LOBBY
-                            max_order = locked_room.players.aggregate(
-                                max_order=Max("order")
-                            )["max_order"]
-                            next_order = (max_order + 1) if max_order is not None else 0
-                            Player.objects.create(
-                                room=locked_room,
-                                name=player_name,
-                                session_key=sk,
-                                rejoin_token=generate_rejoin_token(),
-                                is_host=False,
-                                is_visitor=is_visitor,
-                                order=next_order,
-                            )
-                            dest = (
-                                "lobby"
-                                if locked_room.status == Room.STATUS_LOBBY
-                                else "game_view"
-                            )
-                            return redirect(dest, code=locked_room.code)
+                            if locked_room.status == Room.STATUS_FINISHED:
+                                error = "That game has already ended."
+                            else:
+                                existing_by_name = locked_room.players.filter(
+                                    name__iexact=player_name, is_bot=False
+                                ).first()
+                                existing_by_session = locked_room.players.filter(
+                                    session_key=sk, is_bot=False
+                                ).first()
+
+                                if existing_by_name and existing_by_name.session_key != sk:
+                                    error = (
+                                        "That name is already taken in this room. "
+                                        "Please choose another name."
+                                    )
+                                elif existing_by_session:
+                                    if existing_by_session.name != player_name:
+                                        existing_by_session.name = player_name
+                                        existing_by_session.save(update_fields=["name"])
+                                    dest = (
+                                        "lobby"
+                                        if locked_room.status == Room.STATUS_LOBBY
+                                        else "game_view"
+                                    )
+                                    return redirect(dest, code=locked_room.code)
+                                elif locked_room.players.filter(is_bot=False).count() >= MAX_PLAYERS:
+                                    error = f"Room is full (max {MAX_PLAYERS} players)."
+                                else:
+                                    is_visitor = locked_room.status != Room.STATUS_LOBBY
+                                    max_order = locked_room.players.aggregate(
+                                        max_order=Max("order")
+                                    )["max_order"]
+                                    next_order = (max_order + 1) if max_order is not None else 0
+                                    Player.objects.create(
+                                        room=locked_room,
+                                        name=player_name,
+                                        session_key=sk,
+                                        rejoin_token=generate_rejoin_token(),
+                                        is_host=False,
+                                        is_visitor=is_visitor,
+                                        order=next_order,
+                                    )
+                                    dest = (
+                                        "lobby"
+                                        if locked_room.status == Room.STATUS_LOBBY
+                                        else "game_view"
+                                    )
+                                    return redirect(dest, code=locked_room.code)
 
     code_preset = request.GET.get("code", "").strip().upper()
     return render(
@@ -181,9 +190,13 @@ def rejoin_player(request, code, token):
     if not player:
         return redirect(f"{reverse('home')}?code={code}")
 
-    request.session["_player_id"] = player.session_key
+    room_sessions = dict(request.session.get("room_sessions") or {})
+    room_sessions[player.room.code] = player.session_key
+    request.session["room_sessions"] = room_sessions
     request.session.modified = True
-    Player.objects.filter(id=player.id).update(last_active=timezone.now())
+    player.rejoin_token = generate_rejoin_token()
+    player.last_active = timezone.now()
+    player.save(update_fields=["rejoin_token", "last_active"])
     dest = "lobby" if player.room.status == Room.STATUS_LOBBY else "game_view"
     return redirect(dest, code=player.room.code)
 

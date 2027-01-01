@@ -52,6 +52,7 @@ from .helpers import (
     eligible_coop_guessers,
     get_player,
     get_room_or_json404,
+    parse_json_body,
     players_list,
 )
 
@@ -63,10 +64,9 @@ def update_settings(request, code):
     except Http404:
         return JsonResponse({"error": "Room not found."}, status=404)
 
-    try:
-        body = json.loads(request.body or "{}")
-    except (json.JSONDecodeError, ValueError):
-        return JsonResponse({"error": "Invalid JSON."}, status=400)
+    body, err_resp = parse_json_body(request, allow_empty=True)
+    if err_resp is not None:
+        return err_resp
 
     allowed_keys = (
         "decoy_count",
@@ -602,10 +602,9 @@ def submit_clues(request, code):
     except Http404:
         return JsonResponse({"error": "Room not found."}, status=404)
 
-    try:
-        body = json.loads(request.body)
-    except (json.JSONDecodeError, ValueError):
-        return JsonResponse({"error": "Invalid JSON."}, status=400)
+    body, err_resp = parse_json_body(request, allow_empty=False)
+    if err_resp is not None:
+        return err_resp
 
     raw_clues = body.get("clues") if isinstance(body.get("clues"), dict) else body
     clues = {k: str(raw_clues.get(k, "")).strip() for k in ("n", "e", "s", "w")}
@@ -717,10 +716,9 @@ def update_board(request, code):
     except Http404:
         return JsonResponse({"error": "Room not found."}, status=404)
 
-    try:
-        body = json.loads(request.body)
-    except (json.JSONDecodeError, ValueError):
-        return JsonResponse({"error": "Invalid JSON."}, status=400)
+    body, err_resp = parse_json_body(request, allow_empty=False)
+    if err_resp is not None:
+        return err_resp
 
     action = body.get("action")
     client_clover_idx = body.get("clover_index")
@@ -972,10 +970,9 @@ def toggle_ready(request, code):
     except Http404:
         return JsonResponse({"error": "Room not found."}, status=404)
 
-    try:
-        body = json.loads(request.body or "{}")
-    except (json.JSONDecodeError, ValueError):
-        return JsonResponse({"error": "Invalid JSON."}, status=400)
+    body, err_resp = parse_json_body(request, allow_empty=True)
+    if err_resp is not None:
+        return err_resp
 
     client_clover_idx = body.get("clover_index")
 
@@ -1048,10 +1045,9 @@ def submit_guess(request, code):
     except Http404:
         return JsonResponse({"error": "Room not found."}, status=404)
 
-    try:
-        body = json.loads(request.body or "{}")
-    except (json.JSONDecodeError, ValueError):
-        return JsonResponse({"error": "Invalid JSON."}, status=400)
+    body, err_resp = parse_json_body(request, allow_empty=True)
+    if err_resp is not None:
+        return err_resp
 
     client_clover_idx = body.get("clover_index")
     body_arrangement = body.get("arrangement")
@@ -1246,10 +1242,9 @@ def send_reaction(request, code):
     except Http404:
         return JsonResponse({"error": "Room not found."}, status=404)
 
-    try:
-        body = json.loads(request.body or "{}")
-    except (json.JSONDecodeError, ValueError):
-        return JsonResponse({"error": "Invalid JSON."}, status=400)
+    body, err_resp = parse_json_body(request, allow_empty=True)
+    if err_resp is not None:
+        return err_resp
 
     emoji = str(body.get("emoji", "")).strip()
     if emoji not in ALLOWED_REACTIONS:

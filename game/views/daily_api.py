@@ -15,7 +15,7 @@ from ..daily_puzzles import DAILY_EPOCH, get_daily_puzzle
 from ..game_logic import evaluate_arrangement
 from ..models import DailyResult, RateLimitBucket, Room
 from ..ratelimit import rate_limit
-from .helpers import _validate_candidate_arrangement
+from .helpers import _validate_candidate_arrangement, parse_json_body
 
 SCORE_BUCKETS = (6, 4, 3, 2, 1, 0)
 
@@ -117,10 +117,9 @@ def daily_today(request):
 @require_POST
 @rate_limit("daily_check", limit=30, window_seconds=60)
 def daily_check(request):
-    try:
-        body = json.loads(request.body or "{}")
-    except (json.JSONDecodeError, ValueError):
-        return JsonResponse({"error": "Invalid JSON."}, status=400)
+    body, err_resp = parse_json_body(request, allow_empty=True)
+    if err_resp is not None:
+        return err_resp
 
     today = timezone.now().date()
     target_date = _parse_daily_date(body.get("date"), today=today)

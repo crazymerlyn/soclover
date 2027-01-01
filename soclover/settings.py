@@ -2,17 +2,20 @@ from pathlib import Path
 import os
 import sys
 
+from django.core.exceptions import ImproperlyConfigured
+
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+# Vercel provides VERCEL_URL / VERCEL_PROJECT_PRODUCTION_URL
+ON_VERCEL = bool(os.environ.get('VERCEL'))
 
 SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY')
 if not SECRET_KEY:
-    if os.environ.get('VERCEL'):
-        import secrets as _secrets
-        SECRET_KEY = _secrets.token_urlsafe(50)
-    else:
-        SECRET_KEY = 'django-insecure-soclover-dev-key-change-in-production'
+    if ON_VERCEL:
+        raise ImproperlyConfigured('DJANGO_SECRET_KEY environment variable must be set on Vercel')
+    SECRET_KEY = 'django-insecure-soclover-dev-key-change-in-production'
 
-DEBUG = os.environ.get('DJANGO_DEBUG', 'True').lower() in ('true', '1', 'yes')
+DEBUG = os.environ.get('DJANGO_DEBUG', 'False' if ON_VERCEL else 'True').lower() in ('true', '1', 'yes')
 
 if DEBUG:
     import warnings
@@ -26,8 +29,6 @@ ALLOWED_HOSTS = [
     for h in os.environ.get('DJANGO_ALLOWED_HOSTS', 'localhost,127.0.0.1').split(',')
     if h.strip()
 ]
-# Vercel provides VERCEL_URL / VERCEL_PROJECT_PRODUCTION_URL
-ON_VERCEL = bool(os.environ.get('VERCEL'))
 if ON_VERCEL:
     for _host in (
         os.environ.get('VERCEL_URL'),

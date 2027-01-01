@@ -540,16 +540,29 @@
       arrangement[pos] = { idx: board[pos].idx, rotation: getRotation(board[pos]) };
     }
 
-    const resp = await fetch('/api/daily/check/', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrfToken() },
-      body: JSON.stringify({ date: puzzle.date, attempt, arrangement }),
-    });
-    const res = await resp.json();
-    if (!res.success) {
-      alert(res.error || 'Could not check guess.');
-      render();
+    let res = null;
+    try {
+      const resp = await fetch('/api/daily/check/', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCsrfToken() },
+        body: JSON.stringify({ date: puzzle.date, attempt, arrangement }),
+      });
+      const ct = resp.headers.get('content-type') || '';
+      if (!ct.includes('json')) {
+        throw new Error(`Unexpected response (${resp.status}). Please try again.`);
+      }
+      res = await resp.json();
+      if (!resp.ok || !res || !res.success) {
+        alert((res && res.error) || 'Could not check guess.');
+        return;
+      }
+    } catch (err) {
+      alert((err && err.message) || 'Network error. Please try again.');
       return;
+    } finally {
+      if (!res || !res.success) {
+        render();
+      }
     }
 
     correctPositions = res.correct_positions || [];
