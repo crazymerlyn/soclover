@@ -264,7 +264,7 @@ class SoCloverGameplayTests(TestCase):
         r = host_c.post(
             reverse("submit_clues", args=[room.code]),
             content_type="application/json",
-            data={"n": "two words", "e": "beta", "s": "gamma", "w": "delta"},
+            data={"n": "two words", "e": "qxbeta", "s": "qxgamma", "w": "qxdelta"},
         )
         self.assertEqual(r.status_code, 400)
 
@@ -272,7 +272,7 @@ class SoCloverGameplayTests(TestCase):
         r = host_c.post(
             reverse("submit_clues", args=[room.code]),
             content_type="application/json",
-            data={"n": forbidden_word.lower() + "s", "e": "beta", "s": "gamma", "w": "delta"},
+            data={"n": forbidden_word.lower() + "s", "e": "qxbeta", "s": "qxgamma", "w": "qxdelta"},
         )
         self.assertEqual(r.status_code, 400)
 
@@ -280,19 +280,19 @@ class SoCloverGameplayTests(TestCase):
         r1 = host_c.post(
             reverse("submit_clues", args=[room.code]),
             content_type="application/json",
-            data={"n": "alpha", "e": "beta", "s": "gamma", "w": "delta"},
+            data={"n": "qxalpha", "e": "qxbeta", "s": "qxgamma", "w": "qxdelta"},
         )
         self.assertEqual(r1.status_code, 200)
 
         unsub = host_c.post(reverse("unsubmit_clues", args=[room.code]))
         self.assertEqual(unsub.status_code, 200)
-        self.assertEqual(unsub.json()["clues"]["n"], "alpha")
+        self.assertEqual(unsub.json()["clues"]["n"], "qxalpha")
 
         # Re-submit with updated clue
         r1b = host_c.post(
             reverse("submit_clues", args=[room.code]),
             content_type="application/json",
-            data={"n": "zebra1", "e": "beta", "s": "gamma", "w": "delta"},
+            data={"n": "zebra1", "e": "qxbeta", "s": "qxgamma", "w": "qxdelta"},
         )
         self.assertEqual(r1b.status_code, 200)
 
