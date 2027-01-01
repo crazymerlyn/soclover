@@ -213,6 +213,15 @@ class SoCloverE2ETests(StaticLiveServerTestCase):
         try:
             alice = alice_ctx.new_page()
             bob = bob_ctx.new_page()
+            browser_errors = []
+            for name, pg in (("alice", alice), ("bob", bob)):
+                pg.on("pageerror", lambda err, n=name: browser_errors.append(f"{n} pageerror: {err}"))
+
+                def _on_dialog(dialog, n=name):
+                    browser_errors.append(f"{n} dialog({dialog.type}): {dialog.message}")
+                    dialog.dismiss()
+
+                pg.on("dialog", _on_dialog)
 
             alice.goto(self.live_server_url)
             alice.fill("#nameField", "Alice")
@@ -221,6 +230,10 @@ class SoCloverE2ETests(StaticLiveServerTestCase):
             room_code = alice.url.split("/room/")[1].split("/lobby/")[0]
 
             alice.click('[data-setting-field="game_mode"][data-setting-val="competitive"]')
+            alice.wait_for_selector(
+                '[data-setting-field="game_mode"][data-setting-val="competitive"].active',
+                timeout=10000,
+            )
 
             bob.goto(f"{self.live_server_url}/?code={room_code}")
             bob.fill("#nameField", "Bob")
@@ -231,21 +244,26 @@ class SoCloverE2ETests(StaticLiveServerTestCase):
             alice.wait_for_url(f"**/room/{room_code}/game/")
             bob.wait_for_url(f"**/room/{room_code}/game/", timeout=10000)
 
-            for page, clues in (
-                (alice, ("qxalpha", "qxbeta", "qxgamma", "qxdelta")),
-                (bob, ("qxocean", "qxforest", "qxplanet", "qxmusic")),
+            for i, (page, clues) in enumerate(
+                (
+                    (alice, ("qxalpha", "qxbeta", "qxgamma", "qxdelta")),
+                    (bob, ("qxocean", "qxforest", "qxplanet", "qxmusic")),
+                )
             ):
                 page.fill("#clue_n", clues[0])
                 page.fill("#clue_e", clues[1])
                 page.fill("#clue_s", clues[2])
                 page.fill("#clue_w", clues[3])
                 page.click("#submitCluesBtn")
+                if i == 0:
+                    page.wait_for_selector("#editCluesBtn", timeout=10000)
 
             room = Room.objects.get(code=room_code)
             alice_p = Player.objects.get(room=room, name="Alice")
             truth_a = alice_p.clover.data["arrangement"]
 
             bob.wait_for_selector("#cardPool", timeout=10000)
+            self.assertEqual(browser_errors, [])
             for pos in ("nw", "ne", "sw", "se"):
                 idx = truth_a[pos]["card_idx"]
                 bob.click(f'[data-pool-idx="{idx}"]')
