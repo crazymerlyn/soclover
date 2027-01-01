@@ -11,14 +11,9 @@ ON_VERCEL = bool(os.environ.get('VERCEL'))
 
 SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY')
 if not SECRET_KEY:
-    if ON_VERCEL and os.environ.get('VERCEL_REGION'):
-        raise ImproperlyConfigured('DJANGO_SECRET_KEY environment variable must be set on Vercel')
     if ON_VERCEL:
-        # Vercel's Python builder runs settings introspection before runtime
-        # secrets are injected; enforce DJANGO_SECRET_KEY at runtime.
-        SECRET_KEY = 'django-insecure-soclover-build-introspection-placeholder'
-    else:
-        SECRET_KEY = 'django-insecure-soclover-dev-key-change-in-production'
+        raise ImproperlyConfigured('DJANGO_SECRET_KEY environment variable must be set on Vercel')
+    SECRET_KEY = 'django-insecure-soclover-dev-key-change-in-production'
 
 DEBUG = os.environ.get('DJANGO_DEBUG', 'False' if ON_VERCEL else 'True').lower() in ('true', '1', 'yes')
 

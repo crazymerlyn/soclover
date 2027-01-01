@@ -292,14 +292,14 @@ class SoCloverGameplayTests(TestCase):
         r1b = host_c.post(
             reverse("submit_clues", args=[room.code]),
             content_type="application/json",
-            data={"n": "zebra1", "e": "qxbeta", "s": "qxgamma", "w": "qxdelta"},
+            data={"n": "qxzebra", "e": "qxbeta", "s": "qxgamma", "w": "qxdelta"},
         )
         self.assertEqual(r1b.status_code, 200)
 
         r2 = guest_c.post(
             reverse("submit_clues", args=[room.code]),
             content_type="application/json",
-            data={"clues": {"n": "oak", "e": "river", "s": "spark", "w": "cloud"}},
+            data={"clues": {"n": "qxoak", "e": "qxriver", "s": "qxspark", "w": "qxcloud"}},
         )
         self.assertEqual(r2.status_code, 200)
 
